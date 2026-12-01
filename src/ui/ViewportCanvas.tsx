@@ -6,14 +6,16 @@ export function ViewportCanvas() {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const managerRef = useRef<WorldSceneManager | null>(null);
   const graph = useGraphStore((s) => s.graph);
+  const showGrid = useGraphStore((s) => s.showGrid);
 
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
-    const manager = new WorldSceneManager(container);
+    const initialState = useGraphStore.getState();
+    const manager = new WorldSceneManager(container, { showGrid: initialState.showGrid });
     managerRef.current = manager;
-    manager.syncGraph(useGraphStore.getState().graph);
+    manager.syncGraph(initialState.graph);
 
     return () => {
       manager.dispose();
@@ -24,6 +26,10 @@ export function ViewportCanvas() {
   useEffect(() => {
     managerRef.current?.syncGraph(graph);
   }, [graph]);
+
+  useEffect(() => {
+    managerRef.current?.setGridVisible(showGrid);
+  }, [showGrid]);
 
   return (
     <div

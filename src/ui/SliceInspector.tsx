@@ -3,24 +3,26 @@ import { deriveAdjacencyList, deriveAdjacencyMatrix } from '../core/graph/index.
 import { useGraphStore } from '../state/useGraphStore.ts';
 
 const DEMO_SLOTS = [
-  { x: 0, y: -5 },
-  { x: -6, y: 4 },
-  { x: 6, y: -5 },
-  { x: 0, y: 5 },
+  { x: -3.6, y: -0.2 },
+  { x: 3.6, y: -0.2 },
+  { x: -3.6, y: -4.2 },
+  { x: 3.6, y: 3.8 },
 ];
 
 export function SliceInspector() {
   const graph = useGraphStore((s) => s.graph);
+  const showGrid = useGraphStore((s) => s.showGrid);
   const lastError = useGraphStore((s) => s.lastError);
   const addBuilding = useGraphStore((s) => s.addBuilding);
   const connectBuildings = useGraphStore((s) => s.connectBuildings);
+  const toggleGrid = useGraphStore((s) => s.toggleGrid);
   const resetStarterTown = useGraphStore((s) => s.resetStarterTown);
 
   const { vertices, matrix } = useMemo(() => deriveAdjacencyMatrix(graph), [graph]);
   const adjacencyList = useMemo(() => deriveAdjacencyList(graph), [graph]);
 
   const handleAddBuilding = () => {
-    const slotIndex = Math.max(0, graph.vertices.length - 2) % DEMO_SLOTS.length;
+    const slotIndex = Math.max(0, graph.vertices.length - 6) % DEMO_SLOTS.length;
     const slot = DEMO_SLOTS[slotIndex] ?? { x: 0, y: 0 };
     addBuilding(slot);
   };
@@ -74,6 +76,9 @@ export function SliceInspector() {
           style={btnStyle}
         >
           Connect Last 2
+        </button>
+        <button type="button" onClick={toggleGrid} style={btnStyle} aria-pressed={showGrid}>
+          Grid: {showGrid ? 'On' : 'Off'}
         </button>
         <button type="button" onClick={resetStarterTown} style={btnStyle}>
           Reset

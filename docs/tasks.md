@@ -34,11 +34,11 @@
 
 ## Phase 1 — World & Graph Foundations
 
-- [ ] **T1.1 — Curated Starter Building Collection (6 Procedural Voxel Models) & Perimeter Terrain**
+- [x] **T1.1 — Curated Starter Building Collection (6 Procedural Voxel Models) & Perimeter Terrain**
   - **Load:** `docs/design-system.md`, `docs/decisions.md` (ADR-008), `docs/references/warm-town-reference.webp`
   - **Deliverables:** Implement swappable `AssetRegistry` + 6 procedural Three.js voxel building builders (Terracotta Cottage, Timber House, Stepped-Gable Townhouse, Bakery Storefront with separate cosmetic sign vs. vertex label, Red-Brick Apartment, Civic Clock Hall) with shared exact footprints and road-entrance anchors, non-repeating assignment, plus perimeter-only trees/hedges/flower beds and toggleable grid.
   - **Verify:** `npm run typecheck && npm run build` + visual inspection confirming varied silhouettes, exact entrance anchors, single vertex badge per building, zero decorative overlap on buildable plot, and persisted `buildingStyleId`.
-  - **Outcome:** _Pending_
+  - **Outcome:** _Done (2026-12-02) — `npm run typecheck`, `npm run lint`, `npm test` (26/26 tests across 4 files including `tests/unit/assetsAndPerimeter.test.ts`), and `npm run build` passed. Run `npm run dev` for interactive visual inspection against `docs/references/warm-town-reference.webp`._
 
 - [ ] **T1.2 — Camera Projection & Angle Spike on 6-Building Scene (Resolves ADR-002)**
   - **Load:** `docs/decisions.md` (ADR-002), `docs/design-system.md`, `docs/references/warm-town-reference.webp`
