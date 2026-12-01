@@ -89,3 +89,13 @@
 - **Status:** Accepted
 - **Context:** Graph World should provide subtle, tactile sound effects for building/road edits and algorithm simulation steps without bloating the bundle or relying on external audio files.
 - **Decision:** Implement a lightweight `SoundEngine` (`src/audio/SoundEngine.ts`) using the browser **Web Audio API** to synthesize warm, restrained diorama cues (wood *thock*, stone click, marimba ticks, soft chimes, muted thud) unlocked on first user gesture and controlled by a persistent Mute/Unmute toggle. Audio is strictly supplemental to visual cues.
+
+---
+
+## ADR-010: GitHub Actions CI + Vercel Static Hosting (Committed WASM Artifact Verified in CI)
+- **Status:** Accepted
+- **Context:** Graph World is a pure client-side Vite SPA deployed to Vercel. Vercel's default Node.js build image does not ship Emscripten for compiling `src/c-algorithms/*.c` to WebAssembly (`T3.4`).
+- **Decision:**
+  1. Run GitHub Actions CI on pushes and PRs (`typecheck`, `lint`, `test`, `build`, plus Emscripten `build:wasm` freshness & parity verification starting at `T3.4`).
+  2. Deploy via standard Vercel Git integration (`npm run build` → `dist/`) with `vercel.json` configuring `application/wasm` headers.
+  3. Commit the small compiled `.wasm` + glue artifact (~20–50 KB) in `T3.4` so Vercel builds remain fast and zero-Emscripten for UI/3D contributors, while CI prevents stale binaries.

@@ -149,9 +149,21 @@ Every feature must be verified at the appropriate layer before marking tasks com
 
 Aligned directly with the product priorities (details and checkable items live in [tasks.md](./tasks.md)):
 
-- **Slice 0 — Thin Vertical Slice (Scaffolding & Proof of Architecture):** Vite/TS/React/Three.js setup, pure graph model, minimal flat diorama with 2 varied voxel buildings + 1 auto-routed road + live Matrix/List output + Vitest harness.
+- **Slice 0 — Thin Vertical Slice (Scaffolding & Proof of Architecture):** Vite/TS/React/Three.js setup, pure graph model, minimal flat diorama with 2 varied voxel buildings + 1 auto-routed road + live Matrix/List output + Vitest harness, plus GitHub Actions CI and Vercel static deployment config (`T0.3`).
 - **Phase 1 — World & Graph Foundations:** Fixed-camera pan/zoom spike (ADR-002), 6 curated voxel buildings, full Build toolbox (Place, Build Road, Select, Move with live road update, Edit, Erase), simple-graph guards, Directed/Undirected conversion modal, Weighted `1`–`99` / Unweighted modes, Undo/Redo, and Matrix/List tabs with bidirectional highlighting.
 - **Phase 2 — First Algorithm Simulations (BFS & DFS):** Execution event & deterministic step-snapshot engine, BFS + Iterative DFS + Recursive DFS (with C line sync & `Your Graph as C`), bottom Simulation Controller + collapsible corrected State Legend, Editing Lock, NPC walking + distinct repositioning, state rings/beacons/road pulses, and Runtime State + clickable Execution History.
 - **Phase 3 — Weighted Algorithms & C/WASM Parity:** Dijkstra (with contextual distance badges & `∞`), Prim (cut candidates & component warning), Kruskal (sorted edges, cycle rejection with `×`, connected components/forest, edge-focused visual treatment), C11-to-WASM compilation & parity verification.
 - **Phase 4 — Visual/Interaction Polish & Persistence:** Overpass/crossing refinement, camera & speed calibration, tooltips/contextual menus/shortcuts, progressive onboarding, JSON Save/Load/Export/Import, World utilities (Random Graph, Auto Arrange, Grid, Clear), and Reduced Effects performance mode.
 - **Phase 5 — Optional Learning Enhancements (Backlog):** On-demand Graph Analysis panel, editable Scenario Templates, Algorithm Comparison mode, optional Challenge mode, and extra building skins.
+
+---
+
+## 6. CI/CD & Vercel Deployment (ADR-010)
+
+- **Continuous Integration (GitHub Actions — `.github/workflows/ci.yml`):**
+  - Runs on every push to `main` and every pull request: `npm ci`, `npm run typecheck`, `npm run lint`, `npm test`, and `npm run build`.
+  - Starting at `T3.4`, adds an Emscripten (`emsdk`) parity job that compiles `src/c-algorithms/` via `npm run build:wasm` and fails CI if the committed `.wasm` artifact is out of sync or parity tests fail.
+- **Continuous Deployment (Vercel Static SPA):**
+  - Connected via standard Vercel Git integration (`npm run build` → `dist/`), providing automatic preview URLs per PR and production deploys on `main`.
+  - Include `vercel.json` ensuring `.wasm` assets are served with `Content-Type: application/wasm` and clean static SPA fallback headers.
+  - Compiled `.wasm` artifacts (~20–50 KB) are committed so Vercel builds stay fast (~20–30s) without requiring Emscripten on Vercel's build image.

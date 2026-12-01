@@ -24,6 +24,12 @@
   - **Verify:** `npm run build && npm test` + visual smoke check confirming road endpoints meet both buildings cleanly and Matrix/List match graph mutations.
   - **Outcome:** _Pending_
 
+- [ ] **T0.3 — GitHub Actions CI & Vercel Deployment Config (ADR-010)**
+  - **Load:** `docs/plan.md` (Section 6), `docs/decisions.md` (ADR-010)
+  - **Deliverables:** Add `.github/workflows/ci.yml` (`npm ci`, `typecheck`, `lint`, `test`, `build` on push/PR) and `vercel.json` (Vite static output + `application/wasm` header rule), and verify the first green CI run and Vercel preview deploy.
+  - **Verify:** Push branch / PR and confirm GitHub Actions CI passes and Vercel deploys the Slice 0 preview cleanly.
+  - **Outcome:** _Pending_
+
 ---
 
 ## Phase 1 — World & Graph Foundations
