@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://graph-world.local/schemas/project.schema.json",
+  "title": "Graph World Project Document",
+  "description": "Serialized Graph World town layout, graph settings, vertices, and edges.",
+  "x-schema-status": "drafted",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "name", "createdAt", "updatedAt", "world", "camera", "graph"],
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(-[a-zA-Z0-9.-]+)?$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80
+    },
+    "createdAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "updatedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "world": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "height", "showGrid"],
+      "properties": {
+        "width": { "type": "number", "exclusiveMinimum": 0 },
+        "height": { "type": "number", "exclusiveMinimum": 0 },
+        "showGrid": { "type": "boolean" }
+      }
+    },
+    "camera": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["panX", "panY", "zoom"],
+      "properties": {
+        "panX": { "type": "number" },
+        "panY": { "type": "number" },
+        "zoom": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "graph": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["settings", "counters", "vertices", "edges"],
+      "properties": {
+        "settings": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["directed", "weighted", "neighborOrder"],
+          "properties": {
+            "directed": { "type": "boolean" },
+            "weighted": { "type": "boolean" },
+            "neighborOrder": { "type": "string", "enum": ["creation", "label"] }
+          }
+        },
+        "counters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["nextVertexSeq", "nextEdgeSeq"],
+          "properties": {
+            "nextVertexSeq": { "type": "integer", "minimum": 1 },
+            "nextEdgeSeq": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "vertices": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Vertex" }
+        },
+        "edges": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Edge" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "Vertex": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label", "createdAtSeq", "position", "buildingStyleId"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "createdAtSeq": { "type": "integer", "minimum": 1 },
+        "position": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["x", "y"],
+          "properties": {
+            "x": { "type": "number" },
+            "y": { "type": "number" }
+          }
+        },
+        "buildingStyleId": { "type": "string", "minLength": 1 }
+      }
+    },
+    "Edge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "sourceId", "targetId", "weight", "createdAtSeq"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "sourceId": { "type": "string", "minLength": 1 },
+        "targetId": { "type": "string", "minLength": 1 },
+        "weight": { "type": "integer", "minimum": 1, "maximum": 99 },
+        "createdAtSeq": { "type": "integer", "minimum": 1 }
+      }
+    }
+  }
+}
