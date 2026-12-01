@@ -12,11 +12,11 @@
 
 ## Slice 0 — Thin Vertical Slice (End-to-End Architecture Proof)
 
-- [ ] **T0.1 — Scaffold Workspace & Pure Graph Core**
+- [x] **T0.1 — Scaffold Workspace & Pure Graph Core**
   - **Load:** `docs/plan.md`, `docs/data-model.md`, `schemas/project.schema.json`
   - **Deliverables:** Initialize Vite + TypeScript + React + Three.js + Zustand + Vitest + Ajv (`package.json`, `tsconfig.json`, `vite.config.ts`). Implement pure `src/core/graph/` (add/remove/rename/move vertex, add/remove edge, simple-graph invariants, stable IDs, non-recycled labels, deterministic ordering).
   - **Verify:** `npm run typecheck && npm test` — unit tests prove no self-loops, no same-direction parallel edges, reciprocal directed edges allowed, atomic incident-edge deletion, and non-recycled label progression (`A,B,C -> delete B -> next D`).
-  - **Outcome:** _Pending_
+  - **Outcome:** _Done (2026-12-02) — `npm run typecheck`, `npm run lint`, and `npm test` (14/14 tests in `tests/unit/graph.test.ts`) passed._
 
 - [ ] **T0.2 — Thin 3D Diorama + 2 Buildings + 1 Auto-Routed Road + Live Matrix/List**
   - **Load:** `docs/design-system.md`, `docs/ux-design.md`, `docs/system-design.md`, `docs/references/warm-town-reference.webp`
