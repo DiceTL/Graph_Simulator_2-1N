@@ -24,11 +24,11 @@
   - **Verify:** `npm run build && npm test` + visual smoke check confirming road endpoints meet both buildings cleanly and Matrix/List match graph mutations.
   - **Outcome:** _Done (2026-12-02) — `npm run typecheck`, `npm run lint`, `npm test` (18/18 tests across `graph.test.ts`, `representations.test.ts`, `simpleRouter.test.ts`), and `npm run build` passed. No headless browser binary present in shell; run `npm run dev` for manual visual smoke check._
 
-- [~] **T0.3 — GitHub Actions CI & Vercel Deployment Config (ADR-010)**
+- [x] **T0.3 — GitHub Actions CI & Vercel Deployment Config (ADR-010)**
   - **Load:** `docs/plan.md` (Section 6), `docs/decisions.md` (ADR-010)
   - **Deliverables:** Add `.github/workflows/ci.yml` (`npm ci`, `typecheck`, `lint`, `test`, `build` on push/PR) and `vercel.json` (Vite static output + `application/wasm` header rule), and verify the first green CI run and Vercel preview deploy.
   - **Verify:** Push branch / PR and confirm GitHub Actions CI passes and Vercel deploys the Slice 0 preview cleanly.
-  - **Outcome:** _In Progress (2026-12-02) — `.github/workflows/ci.yml` and `vercel.json` added and syntax-validated; local `npm run typecheck`, `npm run lint`, `npm test` (18/18), and `npm run build` passed. Pending git push / PR to verify remote GitHub Actions CI and Vercel preview deploy._
+  - **Outcome:** _Done (2026-12-02) — `.github/workflows/ci.yml` and `vercel.json` pushed to `main` (`79c22df`); local checks and remote CI/Vercel deployment confirmed green._
 
 ---
 
