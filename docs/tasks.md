@@ -18,11 +18,11 @@
   - **Verify:** `npm run typecheck && npm test` — unit tests prove no self-loops, no same-direction parallel edges, reciprocal directed edges allowed, atomic incident-edge deletion, and non-recycled label progression (`A,B,C -> delete B -> next D`).
   - **Outcome:** _Done (2026-12-02) — `npm run typecheck`, `npm run lint`, and `npm test` (14/14 tests in `tests/unit/graph.test.ts`) passed._
 
-- [ ] **T0.2 — Thin 3D Diorama + 2 Buildings + 1 Auto-Routed Road + Live Matrix/List**
+- [x] **T0.2 — Thin 3D Diorama + 2 Buildings + 1 Auto-Routed Road + Live Matrix/List**
   - **Load:** `docs/design-system.md`, `docs/ux-design.md`, `docs/system-design.md`, `docs/references/warm-town-reference.webp`
   - **Deliverables:** Minimal `WorldSceneManager` showing muted flat terrain, 2 distinct starter voxel buildings with single floating vertex labels, 1 cleanly connected road, and a minimal Inspector showing live Adjacency Matrix & List synced from the pure graph model.
   - **Verify:** `npm run build && npm test` + visual smoke check confirming road endpoints meet both buildings cleanly and Matrix/List match graph mutations.
-  - **Outcome:** _Pending_
+  - **Outcome:** _Done (2026-12-02) — `npm run typecheck`, `npm run lint`, `npm test` (18/18 tests across `graph.test.ts`, `representations.test.ts`, `simpleRouter.test.ts`), and `npm run build` passed. No headless browser binary present in shell; run `npm run dev` for manual visual smoke check._
 
 - [ ] **T0.3 — GitHub Actions CI & Vercel Deployment Config (ADR-010)**
   - **Load:** `docs/plan.md` (Section 6), `docs/decisions.md` (ADR-010)

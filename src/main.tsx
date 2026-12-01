@@ -1,9 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-
-function App() {
-  return <main>Graph World</main>;
-}
+import './styles/tokens.css';
+import { App } from './App.tsx';
 
 const rootElement = document.getElementById('root');
 if (rootElement) {

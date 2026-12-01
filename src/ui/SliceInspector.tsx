@@ -1,0 +1,206 @@
+import { useMemo } from 'react';
+import { deriveAdjacencyList, deriveAdjacencyMatrix } from '../core/graph/index.ts';
+import { useGraphStore } from '../state/useGraphStore.ts';
+
+const DEMO_SLOTS = [
+  { x: 0, y: -5 },
+  { x: -6, y: 4 },
+  { x: 6, y: -5 },
+  { x: 0, y: 5 },
+];
+
+export function SliceInspector() {
+  const graph = useGraphStore((s) => s.graph);
+  const lastError = useGraphStore((s) => s.lastError);
+  const addBuilding = useGraphStore((s) => s.addBuilding);
+  const connectBuildings = useGraphStore((s) => s.connectBuildings);
+  const resetStarterTown = useGraphStore((s) => s.resetStarterTown);
+
+  const { vertices, matrix } = useMemo(() => deriveAdjacencyMatrix(graph), [graph]);
+  const adjacencyList = useMemo(() => deriveAdjacencyList(graph), [graph]);
+
+  const handleAddBuilding = () => {
+    const slotIndex = Math.max(0, graph.vertices.length - 2) % DEMO_SLOTS.length;
+    const slot = DEMO_SLOTS[slotIndex] ?? { x: 0, y: 0 };
+    addBuilding(slot);
+  };
+
+  const handleConnectLastTwo = () => {
+    if (vertices.length < 2) return;
+    const prev = vertices[vertices.length - 2];
+    const last = vertices[vertices.length - 1];
+    if (prev && last) {
+      connectBuildings(prev.id, last.id, 1);
+    }
+  };
+
+  return (
+    <aside
+      aria-label="Graph Representations"
+      style={{
+        position: 'absolute',
+        top: 16,
+        right: 16,
+        width: 300,
+        maxHeight: 'calc(100vh - 32px)',
+        overflowY: 'auto',
+        background: 'var(--ui-surface)',
+        border: '1px solid var(--ui-border)',
+        borderRadius: 10,
+        padding: 14,
+        boxShadow: '0 8px 24px rgba(45, 43, 40, 0.12)',
+        backdropFilter: 'blur(8px)',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 14,
+        fontSize: 13,
+      }}
+    >
+      <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <strong style={{ fontSize: 14 }}>Graph World — Slice 0</strong>
+        <span style={{ color: 'var(--ui-text-muted)', fontSize: 12 }}>
+          {graph.vertices.length}V · {graph.edges.length}E
+        </span>
+      </header>
+
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+        <button type="button" onClick={handleAddBuilding} style={btnStyle}>
+          + Building
+        </button>
+        <button
+          type="button"
+          onClick={handleConnectLastTwo}
+          disabled={vertices.length < 2}
+          style={btnStyle}
+        >
+          Connect Last 2
+        </button>
+        <button type="button" onClick={resetStarterTown} style={btnStyle}>
+          Reset
+        </button>
+      </div>
+
+      {lastError && (
+        <div
+          role="status"
+          style={{
+            fontSize: 12,
+            color: '#9b3a3a',
+            background: '#fdf2f2',
+            border: '1px solid #eccbcb',
+            borderRadius: 6,
+            padding: '6px 8px',
+          }}
+        >
+          {lastError}
+        </div>
+      )}
+
+      <section>
+        <h2 style={headingStyle}>Adjacency Matrix</h2>
+        <div style={{ overflowX: 'auto' }}>
+          <table
+            style={{
+              borderCollapse: 'collapse',
+              fontFamily: 'var(--font-mono)',
+              fontSize: 12,
+              width: '100%',
+            }}
+          >
+            <thead>
+              <tr>
+                <th style={cellStyle} />
+                {vertices.map((v) => (
+                  <th key={v.id} style={{ ...cellStyle, fontWeight: 700 }}>
+                    {v.label}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {vertices.map((rowVertex, i) => (
+                <tr key={rowVertex.id}>
+                  <th style={{ ...cellStyle, fontWeight: 700 }}>{rowVertex.label}</th>
+                  {vertices.map((colVertex, j) => {
+                    const val = matrix[i]?.[j] ?? 0;
+                    return (
+                      <td
+                        key={colVertex.id}
+                        style={{
+                          ...cellStyle,
+                          background: val > 0 ? 'var(--ui-accent-active)' : 'transparent',
+                          color: val > 0 ? 'var(--ui-text-primary)' : 'var(--ui-text-muted)',
+                        }}
+                      >
+                        {val}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section>
+        <h2 style={headingStyle}>Adjacency List</h2>
+        <ul
+          style={{
+            listStyle: 'none',
+            margin: 0,
+            padding: 0,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 4,
+            fontFamily: 'var(--font-mono)',
+            fontSize: 12,
+          }}
+        >
+          {adjacencyList.map(({ vertex, neighbors }) => (
+            <li
+              key={vertex.id}
+              style={{
+                padding: '4px 8px',
+                borderRadius: 6,
+                border: '1px solid var(--ui-border)',
+                background: 'rgba(255, 255, 255, 0.55)',
+              }}
+            >
+              <strong>{vertex.label}</strong>
+              {' → '}
+              {neighbors.length === 0
+                ? '∅'
+                : neighbors.map((n) => n.vertex.label).join(', ')}
+            </li>
+          ))}
+        </ul>
+      </section>
+    </aside>
+  );
+}
+
+const headingStyle: React.CSSProperties = {
+  margin: '0 0 6px 0',
+  fontSize: 11,
+  textTransform: 'uppercase',
+  letterSpacing: '0.06em',
+  color: 'var(--ui-text-muted)',
+};
+
+const cellStyle: React.CSSProperties = {
+  border: '1px solid var(--ui-border)',
+  padding: '4px 6px',
+  textAlign: 'center',
+};
+
+const btnStyle: React.CSSProperties = {
+  fontFamily: 'var(--font-sans)',
+  fontSize: 12,
+  padding: '5px 9px',
+  borderRadius: 6,
+  border: '1px solid var(--ui-border)',
+  background: '#ffffff',
+  color: 'var(--ui-text-primary)',
+  cursor: 'pointer',
+};
