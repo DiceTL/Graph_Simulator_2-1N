@@ -8,9 +8,10 @@ export function ViewportCanvas() {
   const graph = useGraphStore((s) => s.graph);
   const showGrid = useGraphStore((s) => s.showGrid);
   const cameraProjection = useGraphStore((s) => s.cameraProjection);
+  const cameraFovDeg = useGraphStore((s) => s.cameraFovDeg);
   const cameraCommand = useGraphStore((s) => s.cameraCommand);
   const cameraCommandSeq = useGraphStore((s) => s.cameraCommandSeq);
-  const setCameraZoomDisplay = useGraphStore((s) => s.setCameraZoomDisplay);
+  const setCameraSnapshot = useGraphStore((s) => s.setCameraSnapshot);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -20,7 +21,7 @@ export function ViewportCanvas() {
     const manager = new WorldSceneManager(container, {
       showGrid: initialState.showGrid,
       projectionMode: initialState.cameraProjection,
-      onCameraChange: (camState) => setCameraZoomDisplay(camState.zoom),
+      onCameraChange: (snapshot) => setCameraSnapshot(snapshot),
     });
     managerRef.current = manager;
     manager.syncGraph(initialState.graph);
@@ -29,7 +30,7 @@ export function ViewportCanvas() {
       manager.dispose();
       managerRef.current = null;
     };
-  }, [setCameraZoomDisplay]);
+  }, [setCameraSnapshot]);
 
   useEffect(() => {
     managerRef.current?.syncGraph(graph);
@@ -42,6 +43,10 @@ export function ViewportCanvas() {
   useEffect(() => {
     managerRef.current?.setProjectionMode(cameraProjection);
   }, [cameraProjection]);
+
+  useEffect(() => {
+    managerRef.current?.setFovDeg(cameraFovDeg);
+  }, [cameraFovDeg]);
 
   useEffect(() => {
     if (cameraCommandSeq === 0) return;

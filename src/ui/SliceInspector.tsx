@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { deriveAdjacencyList, deriveAdjacencyMatrix } from '../core/graph/index.ts';
 import { useGraphStore } from '../state/useGraphStore.ts';
 
@@ -13,16 +13,27 @@ export function SliceInspector() {
   const graph = useGraphStore((s) => s.graph);
   const showGrid = useGraphStore((s) => s.showGrid);
   const cameraProjection = useGraphStore((s) => s.cameraProjection);
-  const cameraZoom = useGraphStore((s) => s.cameraZoom);
+  const cameraFovDeg = useGraphStore((s) => s.cameraFovDeg);
+  const cameraSnapshot = useGraphStore((s) => s.cameraSnapshot);
   const lastError = useGraphStore((s) => s.lastError);
   const addBuilding = useGraphStore((s) => s.addBuilding);
   const connectBuildings = useGraphStore((s) => s.connectBuildings);
   const toggleGrid = useGraphStore((s) => s.toggleGrid);
   const setCameraProjection = useGraphStore((s) => s.setCameraProjection);
+  const setCameraFovDeg = useGraphStore((s) => s.setCameraFovDeg);
   const requestCameraZoomIn = useGraphStore((s) => s.requestCameraZoomIn);
   const requestCameraZoomOut = useGraphStore((s) => s.requestCameraZoomOut);
   const requestCameraReset = useGraphStore((s) => s.requestCameraReset);
   const resetStarterTown = useGraphStore((s) => s.resetStarterTown);
+  const [copiedSpecs, setCopiedSpecs] = useState(false);
+
+  const handleCopyCameraSpecs = () => {
+    const s = cameraSnapshot;
+    const summary = `projection=${s.projection}, azimuth=${s.azimuthDeg.toFixed(1)}°, elevation=${s.elevationDeg.toFixed(1)}°, fov=${s.fovDeg.toFixed(0)}°, zoom=${s.zoom.toFixed(2)}, offset=(${s.offsetX.toFixed(2)}, ${s.offsetY.toFixed(2)}, ${s.offsetZ.toFixed(2)}), target=(${s.panX.toFixed(2)}, ${s.panY.toFixed(2)})`;
+    void navigator.clipboard?.writeText(summary);
+    setCopiedSpecs(true);
+    window.setTimeout(() => setCopiedSpecs(false), 1400);
+  };
 
   const { vertices, matrix } = useMemo(() => deriveAdjacencyMatrix(graph), [graph]);
   const adjacencyList = useMemo(() => deriveAdjacencyList(graph), [graph]);
@@ -92,7 +103,10 @@ export function SliceInspector() {
       </div>
 
       <section aria-label="Camera Controls">
-        <h2 style={headingStyle}>Camera (Fixed Angle · ADR-002)</h2>
+        <h2 style={headingStyle}>Temp Camera Calibration (ADR-002)</h2>
+        <div style={{ fontSize: 11, color: 'var(--ui-text-muted)', marginBottom: 6 }}>
+          Right-drag or Shift+drag: rotate · Left-drag: pan · Wheel: zoom
+        </div>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
           <button
             type="button"
@@ -140,7 +154,7 @@ export function SliceInspector() {
               color: 'var(--ui-text-muted)',
             }}
           >
-            {Math.round(cameraZoom * 100)}%
+            {Math.round(cameraSnapshot.zoom * 100)}%
           </span>
           <button
             type="button"
@@ -159,6 +173,59 @@ export function SliceInspector() {
             style={{ ...btnStyle, marginLeft: 'auto' }}
           >
             Reset Camera
+          </button>
+        </div>
+        <label
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            marginTop: 8,
+            fontSize: 11,
+            color: 'var(--ui-text-muted)',
+          }}
+        >
+          <span>FOV: {Math.round(cameraFovDeg)}°</span>
+          <input
+            type="range"
+            min={15}
+            max={60}
+            step={1}
+            value={Math.round(cameraFovDeg)}
+            onChange={(e) => setCameraFovDeg(Number(e.target.value))}
+            style={{ flex: 1 }}
+          />
+        </label>
+        <div
+          style={{
+            marginTop: 6,
+            padding: '6px 8px',
+            borderRadius: 6,
+            border: '1px solid var(--ui-border)',
+            background: 'rgba(255, 255, 255, 0.65)',
+            fontFamily: 'var(--font-mono)',
+            fontSize: 11,
+            lineHeight: 1.5,
+          }}
+        >
+          <div>
+            Azimuth: <strong>{cameraSnapshot.azimuthDeg.toFixed(1)}°</strong> · Elev:{' '}
+            <strong>{cameraSnapshot.elevationDeg.toFixed(1)}°</strong>
+          </div>
+          <div>
+            Offset: ({cameraSnapshot.offsetX.toFixed(1)}, {cameraSnapshot.offsetY.toFixed(1)},{' '}
+            {cameraSnapshot.offsetZ.toFixed(1)})
+          </div>
+          <div>
+            Target: ({cameraSnapshot.panX.toFixed(1)}, {cameraSnapshot.panY.toFixed(1)}) · Zoom:{' '}
+            {cameraSnapshot.zoom.toFixed(2)}×
+          </div>
+          <button
+            type="button"
+            onClick={handleCopyCameraSpecs}
+            style={{ ...btnStyle, marginTop: 6, width: '100%', fontSize: 11 }}
+          >
+            {copiedSpecs ? 'Copied Camera Specs!' : 'Copy Camera Specs'}
           </button>
         </div>
       </section>

@@ -23,6 +23,7 @@
   1. **Orthographic camera** (true isometric / dimetric): eliminates perspective distortion and keeps building/label apparent sizes uniform across the board.
   2. **High-angle narrow-FOV perspective camera**: mild depth cues closer to diorama photography, slightly larger foreground buildings.
 - **Decision Process:** Build a Phase 1 visual prototype spike using real starter voxel buildings and compare orthographic dimetric vs. high-angle perspective side-by-side against `docs/references/warm-town-reference.webp` before locking final projection and zoom bounds.
+- **Provisional Default & Lock-In Deadline (2026-12-02):** Using **high-angle perspective** (`azimuth = 14.4°`, `elevation = 48.8°`, `fov = 30°`, `zoom = 0.65`, `offset = (5.11, 23.43, 19.87)`, `target = (1.36, 0.28)`) as the provisional default while keeping temporary calibration orbit/readout enabled so the angle can be judged once HUD, roads, overlays, and the NPC are live. **Recommended review:** after `T2.4` (NPC + overlays); **hard deadline to roll back temporary orbit & lock ADR-002:** before `T4.2` (Polish & E2E). Low rollback cost because camera math is isolated in `src/renderer/camera.ts`.
 
 ---
 

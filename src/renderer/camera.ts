@@ -12,6 +12,18 @@ export interface CameraState {
   readonly zoom: number;
 }
 
+/** Temporary calibration readout for choosing final ADR-002 camera parameters. */
+export interface CameraCalibrationSnapshot extends CameraState {
+  readonly projection: CameraProjectionMode;
+  readonly azimuthDeg: number;
+  readonly elevationDeg: number;
+  readonly fovDeg: number;
+  readonly distance: number;
+  readonly offsetX: number;
+  readonly offsetY: number;
+  readonly offsetZ: number;
+}
+
 export interface CameraBounds {
   readonly minPanX: number;
   readonly maxPanX: number;
@@ -22,9 +34,9 @@ export interface CameraBounds {
 }
 
 export const DEFAULT_CAMERA_STATE: CameraState = {
-  panX: 0,
-  panY: 0,
-  zoom: 1,
+  panX: 1.36,
+  panY: 0.28,
+  zoom: 0.65,
 } as const;
 
 export const DEFAULT_CAMERA_BOUNDS: CameraBounds = {
@@ -32,17 +44,20 @@ export const DEFAULT_CAMERA_BOUNDS: CameraBounds = {
   maxPanX: 12,
   minPanY: -9,
   maxPanY: 9,
-  minZoom: 0.65,
+  minZoom: 0.45,
   maxZoom: 2.4,
 } as const;
 
 /**
- * Fixed elevated three-quarter camera rig parameters (ADR-002).
- * Elevation: atan2(21, 23) ≈ 42.4° | Azimuth: 0° (straight-on facades + clear rooftops).
+ * Default elevated three-quarter camera rig parameters (ADR-002 provisional baseline).
+ * Azimuth: 14.4° | Elevation: 48.8° | FOV: 30° | Offset: (5.11, 23.43, 19.87) | Zoom: 0.65.
  */
 export const FIXED_CAMERA_RIG = {
-  offsetY: 21,
-  offsetZ: 23,
+  azimuthDeg: 14.4,
+  elevationDeg: 48.8,
+  offsetX: 5.11,
+  offsetY: 23.43,
+  offsetZ: 19.87,
   perspectiveFovDeg: 30,
   near: 0.5,
   far: 200,
@@ -50,7 +65,11 @@ export const FIXED_CAMERA_RIG = {
   settleEpsilon: 0.001,
 } as const;
 
-const BASE_DISTANCE = Math.hypot(FIXED_CAMERA_RIG.offsetY, FIXED_CAMERA_RIG.offsetZ);
+const BASE_DISTANCE = Math.hypot(
+  FIXED_CAMERA_RIG.offsetX,
+  FIXED_CAMERA_RIG.offsetY,
+  FIXED_CAMERA_RIG.offsetZ,
+);
 const BASE_ORTHO_HALF_HEIGHT =
   BASE_DISTANCE * Math.tan(THREE.MathUtils.degToRad(FIXED_CAMERA_RIG.perspectiveFovDeg / 2));
 
@@ -82,6 +101,10 @@ export class FixedDioramaCameraController {
   private aspect: number;
   private currentState: CameraState;
   private targetState: CameraState;
+  // Temporary ADR-002 calibration angles (kept active until final ADR-002 lock-in; deadline before T4.2)
+  private azimuthRad = THREE.MathUtils.degToRad(FIXED_CAMERA_RIG.azimuthDeg);
+  private elevationRad = THREE.MathUtils.degToRad(FIXED_CAMERA_RIG.elevationDeg);
+  private fovDeg: number = FIXED_CAMERA_RIG.perspectiveFovDeg;
 
   constructor(
     aspect: number,
@@ -159,13 +182,17 @@ export class FixedDioramaCameraController {
     const safeHeight = Math.max(viewportHeight, 1);
     const visibleWorldHeight = (BASE_ORTHO_HALF_HEIGHT * 2) / this.targetState.zoom;
     const worldPerPixel = visibleWorldHeight / safeHeight;
-    // Compensate vertical ground drag for camera elevation sine so cursor stays locked to ground
-    const elevationSin = FIXED_CAMERA_RIG.offsetY / BASE_DISTANCE;
+    const elevationSin = Math.max(Math.sin(this.elevationRad), 0.2);
+
+    const screenX = -dx * worldPerPixel;
+    const screenZ = (-dy * worldPerPixel) / elevationSin;
+    const cosA = Math.cos(this.azimuthRad);
+    const sinA = Math.sin(this.azimuthRad);
 
     const next = clampCameraState(
       {
-        panX: this.targetState.panX - dx * worldPerPixel,
-        panY: this.targetState.panY - (dy * worldPerPixel) / elevationSin,
+        panX: this.targetState.panX + screenX * cosA + screenZ * sinA,
+        panY: this.targetState.panY - screenX * sinA + screenZ * cosA,
         zoom: this.targetState.zoom,
       },
       this.bounds,
@@ -208,13 +235,63 @@ export class FixedDioramaCameraController {
     }
   }
 
-  /** Reset pan and zoom to default diorama framing while keeping the active projection mode. */
+  /** Temporary calibration orbit: adjust azimuth (yaw) and elevation (pitch) via pointer drag. */
+  public orbitByPixels(dx: number, dy: number): void {
+    const sensitivity = 0.0065;
+    this.azimuthRad -= dx * sensitivity;
+    const minElev = THREE.MathUtils.degToRad(10);
+    const maxElev = THREE.MathUtils.degToRad(85);
+    this.elevationRad = THREE.MathUtils.clamp(this.elevationRad + dy * sensitivity, minElev, maxElev);
+    this.applyStateToCameras(this.currentState);
+  }
+
+  /** Temporary calibration FOV adjustment (15°–65°). */
+  public setFovDeg(fovDeg: number): void {
+    this.fovDeg = THREE.MathUtils.clamp(fovDeg, 15, 65);
+    this.perspectiveCamera.fov = this.fovDeg;
+    const halfH = BASE_DISTANCE * Math.tan(THREE.MathUtils.degToRad(this.fovDeg / 2));
+    const halfW = halfH * this.aspect;
+    this.orthographicCamera.left = -halfW;
+    this.orthographicCamera.right = halfW;
+    this.orthographicCamera.top = halfH;
+    this.orthographicCamera.bottom = -halfH;
+    this.perspectiveCamera.updateProjectionMatrix();
+    this.orthographicCamera.updateProjectionMatrix();
+  }
+
+  /** Return full mathematical camera coordinates and angles for ADR-002 calibration. */
+  public getCalibrationSnapshot(): CameraCalibrationSnapshot {
+    const horiz = BASE_DISTANCE * Math.cos(this.elevationRad);
+    const offsetX = horiz * Math.sin(this.azimuthRad);
+    const offsetY = BASE_DISTANCE * Math.sin(this.elevationRad);
+    const offsetZ = horiz * Math.cos(this.azimuthRad);
+    let azimuthDeg = THREE.MathUtils.radToDeg(this.azimuthRad) % 360;
+    if (azimuthDeg > 180) azimuthDeg -= 360;
+    if (azimuthDeg <= -180) azimuthDeg += 360;
+
+    return {
+      ...this.currentState,
+      projection: this.projectionMode,
+      azimuthDeg,
+      elevationDeg: THREE.MathUtils.radToDeg(this.elevationRad),
+      fovDeg: this.fovDeg,
+      distance: BASE_DISTANCE,
+      offsetX,
+      offsetY,
+      offsetZ,
+    };
+  }
+
+  /** Reset pan, zoom, and temporary calibration angles to default diorama framing. */
   public reset(immediate = false): void {
+    this.azimuthRad = THREE.MathUtils.degToRad(FIXED_CAMERA_RIG.azimuthDeg);
+    this.elevationRad = THREE.MathUtils.degToRad(FIXED_CAMERA_RIG.elevationDeg);
+    this.setFovDeg(FIXED_CAMERA_RIG.perspectiveFovDeg);
     this.targetState = { ...DEFAULT_CAMERA_STATE };
     if (immediate) {
       this.currentState = { ...DEFAULT_CAMERA_STATE };
-      this.applyStateToCameras(this.currentState);
     }
+    this.applyStateToCameras(this.currentState);
   }
 
   /** True while damped pan/zoom interpolation still needs animation frames. */
@@ -255,9 +332,14 @@ export class FixedDioramaCameraController {
   }
 
   private applyStateToCameras(state: CameraState): void {
-    const posX = state.panX;
-    const posY = FIXED_CAMERA_RIG.offsetY;
-    const posZ = state.panY + FIXED_CAMERA_RIG.offsetZ;
+    const horiz = BASE_DISTANCE * Math.cos(this.elevationRad);
+    const offsetX = horiz * Math.sin(this.azimuthRad);
+    const offsetY = BASE_DISTANCE * Math.sin(this.elevationRad);
+    const offsetZ = horiz * Math.cos(this.azimuthRad);
+
+    const posX = state.panX + offsetX;
+    const posY = offsetY;
+    const posZ = state.panY + offsetZ;
 
     for (const cam of [this.perspectiveCamera, this.orthographicCamera]) {
       cam.position.set(posX, posY, posZ);

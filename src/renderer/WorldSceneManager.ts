@@ -4,6 +4,7 @@ import { routeAllRoads } from '../core/routing/index.ts';
 import { AssetRegistry, createBuildingGroup, defaultAssetRegistry } from './buildings.ts';
 import {
   FixedDioramaCameraController,
+  type CameraCalibrationSnapshot,
   type CameraProjectionMode,
   type CameraState,
 } from './camera.ts';
@@ -37,7 +38,7 @@ export interface WorldSceneOptions {
   readonly terrainDimensions?: TerrainDimensions;
   readonly showGrid?: boolean;
   readonly projectionMode?: CameraProjectionMode;
-  readonly onCameraChange?: (state: CameraState) => void;
+  readonly onCameraChange?: (snapshot: CameraCalibrationSnapshot) => void;
 }
 
 /**
@@ -55,9 +56,10 @@ export class WorldSceneManager {
   private readonly terrainGrid: THREE.LineSegments;
   private readonly worldGroup: THREE.Group;
   private readonly resizeObserver: ResizeObserver;
-  private readonly onCameraChange?: (state: CameraState) => void;
+  private readonly onCameraChange?: (snapshot: CameraCalibrationSnapshot) => void;
 
   private activePointerId: number | null = null;
+  private activeDragMode: 'pan' | 'orbit' = 'pan';
   private lastPointerX = 0;
   private lastPointerY = 0;
   private animationFrameId: number | null = null;
@@ -161,15 +163,21 @@ export class WorldSceneManager {
   }
 
   private readonly handlePointerDown = (event: PointerEvent): void => {
-    // Allow left-drag (0) or middle-drag (1) for clamped pan; strictly ignore right-click (no orbit/rotate)
-    if (event.button !== 0 && event.button !== 1) return;
     if (this.activePointerId !== null) return;
+    // Temporary ADR-002 calibration: right-drag or Shift+left-drag orbits; left/middle-drag pans
+    if (event.button === 2 || (event.button === 0 && event.shiftKey)) {
+      this.activeDragMode = 'orbit';
+    } else if (event.button === 0 || event.button === 1) {
+      this.activeDragMode = 'pan';
+    } else {
+      return;
+    }
 
     this.activePointerId = event.pointerId;
     this.lastPointerX = event.clientX;
     this.lastPointerY = event.clientY;
     this.renderer.domElement.setPointerCapture(event.pointerId);
-    this.renderer.domElement.style.cursor = 'grabbing';
+    this.renderer.domElement.style.cursor = this.activeDragMode === 'orbit' ? 'move' : 'grabbing';
   };
 
   private readonly handlePointerMove = (event: PointerEvent): void => {
@@ -179,6 +187,13 @@ export class WorldSceneManager {
     const dy = event.clientY - this.lastPointerY;
     this.lastPointerX = event.clientX;
     this.lastPointerY = event.clientY;
+
+    if (this.activeDragMode === 'orbit') {
+      this.cameraController.orbitByPixels(dx, dy);
+      this.render();
+      this.onCameraChange?.(this.cameraController.getCalibrationSnapshot());
+      return;
+    }
 
     const viewportHeight = Math.max(this.container.clientHeight, 1);
     this.cameraController.panByPixels(dx, dy, viewportHeight, false);
@@ -214,7 +229,7 @@ export class WorldSceneManager {
       const moved = this.cameraController.step();
       if (moved) {
         this.render();
-        this.onCameraChange?.(this.cameraController.getCurrentState());
+        this.onCameraChange?.(this.cameraController.getCalibrationSnapshot());
       }
       if (this.cameraController.isAnimating()) {
         this.animationFrameId = window.requestAnimationFrame(tick);
@@ -228,6 +243,14 @@ export class WorldSceneManager {
     if (this.cameraController.getProjectionMode() === mode) return;
     this.cameraController.setProjectionMode(mode);
     this.render();
+    this.onCameraChange?.(this.cameraController.getCalibrationSnapshot());
+  }
+
+  /** Temporary ADR-002 calibration FOV adjustment. */
+  public setFovDeg(fovDeg: number): void {
+    this.cameraController.setFovDeg(fovDeg);
+    this.render();
+    this.onCameraChange?.(this.cameraController.getCalibrationSnapshot());
   }
 
   /** Smoothly zoom in by a comfortable step within configured limits. */
@@ -242,9 +265,11 @@ export class WorldSceneManager {
     this.scheduleCameraAnimation();
   }
 
-  /** Smoothly reset camera pan and zoom to default diorama framing. */
+  /** Smoothly reset camera pan, zoom, and temporary calibration angles to default diorama framing. */
   public resetCamera(): void {
     this.cameraController.reset(false);
+    this.render();
+    this.onCameraChange?.(this.cameraController.getCalibrationSnapshot());
     this.scheduleCameraAnimation();
   }
 

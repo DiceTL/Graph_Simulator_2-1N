@@ -9,7 +9,12 @@ import {
   type GraphData,
   type Point2D,
 } from '../core/graph/index.ts';
-import type { CameraProjectionMode } from '../renderer/camera.ts';
+import {
+  DEFAULT_CAMERA_STATE,
+  FIXED_CAMERA_RIG,
+  type CameraCalibrationSnapshot,
+  type CameraProjectionMode,
+} from '../renderer/camera.ts';
 
 /**
  * Curated 6-building starter town showcasing all 6 locked starter building styles
@@ -59,7 +64,8 @@ interface GraphStoreState {
   graph: GraphData;
   showGrid: boolean;
   cameraProjection: CameraProjectionMode;
-  cameraZoom: number;
+  cameraFovDeg: number;
+  cameraSnapshot: CameraCalibrationSnapshot;
   cameraCommandSeq: number;
   cameraCommand: 'none' | 'zoomIn' | 'zoomOut' | 'reset';
   lastAssignedStyleId: string | null;
@@ -70,7 +76,8 @@ interface GraphStoreState {
   toggleGrid: () => void;
   setShowGrid: (visible: boolean) => void;
   setCameraProjection: (mode: CameraProjectionMode) => void;
-  setCameraZoomDisplay: (zoom: number) => void;
+  setCameraFovDeg: (fovDeg: number) => void;
+  setCameraSnapshot: (snapshot: CameraCalibrationSnapshot) => void;
   requestCameraZoomIn: () => void;
   requestCameraZoomOut: () => void;
   requestCameraReset: () => void;
@@ -80,12 +87,31 @@ interface GraphStoreState {
 const initialGraph = createStarterGraph();
 const initialLastStyle =
   initialGraph.vertices[initialGraph.vertices.length - 1]?.buildingStyleId ?? null;
+const initialDistance = Math.hypot(
+  FIXED_CAMERA_RIG.offsetX,
+  FIXED_CAMERA_RIG.offsetY,
+  FIXED_CAMERA_RIG.offsetZ,
+);
+const initialCameraSnapshot: CameraCalibrationSnapshot = {
+  panX: DEFAULT_CAMERA_STATE.panX,
+  panY: DEFAULT_CAMERA_STATE.panY,
+  zoom: DEFAULT_CAMERA_STATE.zoom,
+  projection: 'perspective',
+  azimuthDeg: FIXED_CAMERA_RIG.azimuthDeg,
+  elevationDeg: FIXED_CAMERA_RIG.elevationDeg,
+  fovDeg: FIXED_CAMERA_RIG.perspectiveFovDeg,
+  distance: initialDistance,
+  offsetX: FIXED_CAMERA_RIG.offsetX,
+  offsetY: FIXED_CAMERA_RIG.offsetY,
+  offsetZ: FIXED_CAMERA_RIG.offsetZ,
+};
 
 export const useGraphStore = create<GraphStoreState>((set) => ({
   graph: initialGraph,
   showGrid: false,
   cameraProjection: 'perspective',
-  cameraZoom: 1,
+  cameraFovDeg: FIXED_CAMERA_RIG.perspectiveFovDeg,
+  cameraSnapshot: initialCameraSnapshot,
   cameraCommandSeq: 0,
   cameraCommand: 'none',
   lastAssignedStyleId: initialLastStyle,
@@ -125,7 +151,9 @@ export const useGraphStore = create<GraphStoreState>((set) => ({
 
   setCameraProjection: (mode) => set({ cameraProjection: mode }),
 
-  setCameraZoomDisplay: (zoom) => set({ cameraZoom: zoom }),
+  setCameraFovDeg: (fovDeg) => set({ cameraFovDeg: fovDeg }),
+
+  setCameraSnapshot: (snapshot) => set({ cameraSnapshot: snapshot }),
 
   requestCameraZoomIn: () =>
     set((state) => ({ cameraCommand: 'zoomIn', cameraCommandSeq: state.cameraCommandSeq + 1 })),
@@ -134,7 +162,11 @@ export const useGraphStore = create<GraphStoreState>((set) => ({
     set((state) => ({ cameraCommand: 'zoomOut', cameraCommandSeq: state.cameraCommandSeq + 1 })),
 
   requestCameraReset: () =>
-    set((state) => ({ cameraCommand: 'reset', cameraCommandSeq: state.cameraCommandSeq + 1 })),
+    set((state) => ({
+      cameraFovDeg: FIXED_CAMERA_RIG.perspectiveFovDeg,
+      cameraCommand: 'reset',
+      cameraCommandSeq: state.cameraCommandSeq + 1,
+    })),
 
   resetStarterTown: () => {
     const fresh = createStarterGraph();

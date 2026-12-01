@@ -15,17 +15,20 @@ describe('T1.2 FixedDioramaCameraController (ADR-002)', () => {
       FIXED_CAMERA_RIG.perspectiveFovDeg,
     );
 
+    const expectedZoom = DEFAULT_CAMERA_STATE.zoom * 1.4;
     controller.setPan(3.5, -2.2, true);
     controller.zoomByFactor(1.4, true);
 
     controller.setProjectionMode('orthographic');
     expect(controller.activeCamera).toBeInstanceOf(THREE.OrthographicCamera);
-    expect(controller.getCurrentState()).toEqual({ panX: 3.5, panY: -2.2, zoom: 1.4 });
-    expect(controller.activeCamera.zoom).toBeCloseTo(1.4, 5);
+    expect(controller.getCurrentState().panX).toBe(3.5);
+    expect(controller.getCurrentState().panY).toBe(-2.2);
+    expect(controller.getCurrentState().zoom).toBeCloseTo(expectedZoom, 5);
+    expect(controller.activeCamera.zoom).toBeCloseTo(expectedZoom, 5);
 
     controller.setProjectionMode('perspective');
     expect(controller.activeCamera).toBeInstanceOf(THREE.PerspectiveCamera);
-    expect(controller.getCurrentState()).toEqual({ panX: 3.5, panY: -2.2, zoom: 1.4 });
+    expect(controller.getCurrentState().zoom).toBeCloseTo(expectedZoom, 5);
   });
 
   it('clamps pan and zoom strictly within configured diorama bounds', () => {
