@@ -12,10 +12,16 @@ const DEMO_SLOTS = [
 export function SliceInspector() {
   const graph = useGraphStore((s) => s.graph);
   const showGrid = useGraphStore((s) => s.showGrid);
+  const cameraProjection = useGraphStore((s) => s.cameraProjection);
+  const cameraZoom = useGraphStore((s) => s.cameraZoom);
   const lastError = useGraphStore((s) => s.lastError);
   const addBuilding = useGraphStore((s) => s.addBuilding);
   const connectBuildings = useGraphStore((s) => s.connectBuildings);
   const toggleGrid = useGraphStore((s) => s.toggleGrid);
+  const setCameraProjection = useGraphStore((s) => s.setCameraProjection);
+  const requestCameraZoomIn = useGraphStore((s) => s.requestCameraZoomIn);
+  const requestCameraZoomOut = useGraphStore((s) => s.requestCameraZoomOut);
+  const requestCameraReset = useGraphStore((s) => s.requestCameraReset);
   const resetStarterTown = useGraphStore((s) => s.resetStarterTown);
 
   const { vertices, matrix } = useMemo(() => deriveAdjacencyMatrix(graph), [graph]);
@@ -81,9 +87,81 @@ export function SliceInspector() {
           Grid: {showGrid ? 'On' : 'Off'}
         </button>
         <button type="button" onClick={resetStarterTown} style={btnStyle}>
-          Reset
+          Reset Town
         </button>
       </div>
+
+      <section aria-label="Camera Controls">
+        <h2 style={headingStyle}>Camera (Fixed Angle · ADR-002)</h2>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+          <button
+            type="button"
+            onClick={() => setCameraProjection('perspective')}
+            aria-pressed={cameraProjection === 'perspective'}
+            title="High-angle narrow-FOV perspective projection"
+            style={{
+              ...btnStyle,
+              background:
+                cameraProjection === 'perspective' ? 'var(--ui-accent-active)' : '#ffffff',
+            }}
+          >
+            Perspective
+          </button>
+          <button
+            type="button"
+            onClick={() => setCameraProjection('orthographic')}
+            aria-pressed={cameraProjection === 'orthographic'}
+            title="Orthographic dimetric projection"
+            style={{
+              ...btnStyle,
+              background:
+                cameraProjection === 'orthographic' ? 'var(--ui-accent-active)' : '#ffffff',
+            }}
+          >
+            Orthographic
+          </button>
+        </div>
+        <div style={{ display: 'flex', gap: 6, marginTop: 6, alignItems: 'center' }}>
+          <button
+            type="button"
+            onClick={requestCameraZoomOut}
+            aria-label="Zoom out"
+            title="Zoom out"
+            style={btnStyle}
+          >
+            −
+          </button>
+          <span
+            style={{
+              fontFamily: 'var(--font-mono)',
+              fontSize: 12,
+              minWidth: 44,
+              textAlign: 'center',
+              color: 'var(--ui-text-muted)',
+            }}
+          >
+            {Math.round(cameraZoom * 100)}%
+          </span>
+          <button
+            type="button"
+            onClick={requestCameraZoomIn}
+            aria-label="Zoom in"
+            title="Zoom in"
+            style={btnStyle}
+          >
+            +
+          </button>
+          <button
+            type="button"
+            onClick={requestCameraReset}
+            aria-label="Reset Camera Position"
+            title="Reset Camera Position"
+            style={{ ...btnStyle, marginLeft: 'auto' }}
+          >
+            Reset Camera
+          </button>
+        </div>
+      </section>
 
       {lastError && (
         <div

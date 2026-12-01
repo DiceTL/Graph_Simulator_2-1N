@@ -40,11 +40,11 @@
   - **Verify:** `npm run typecheck && npm run build` + visual inspection confirming varied silhouettes, exact entrance anchors, single vertex badge per building, zero decorative overlap on buildable plot, and persisted `buildingStyleId`.
   - **Outcome:** _Done (2026-12-02) — `npm run typecheck`, `npm run lint`, `npm test` (26/26 tests across 4 files including `tests/unit/assetsAndPerimeter.test.ts`), and `npm run build` passed. Run `npm run dev` for interactive visual inspection against `docs/references/warm-town-reference.webp`._
 
-- [ ] **T1.2 — Camera Projection & Angle Spike on 6-Building Scene (Resolves ADR-002)**
+- [~] **T1.2 — Camera Projection & Angle Spike on 6-Building Scene (Resolves ADR-002)**
   - **Load:** `docs/decisions.md` (ADR-002), `docs/design-system.md`, `docs/references/warm-town-reference.webp`
   - **Deliverables:** Prototype toggle comparing orthographic dimetric vs. high-angle perspective on the real 6-building scene from `T1.1`; pan + zoom + `Reset Camera Position`; free rotation strictly disabled.
   - **Verify:** Manual visual comparison against `warm-town-reference.webp` (rooftops & facades both clear; labels readable); record final decision in ADR-002 and update `docs/system-design.md`.
-  - **Outcome:** _Pending_
+  - **Outcome:** _In Progress (2026-12-02) — Implemented `FixedDioramaCameraController` (`Perspective 30° FOV` vs. `Orthographic` toggle, clamped pan `[-12,12]×[-9,9]`, smooth damped zoom `[0.65,2.4]`, `Reset Camera`, strictly locked viewing angle `~42.4°`). `npm run typecheck`, `npm run lint`, `npm test` (30/30 tests including `tests/unit/camera.test.ts`), and `npm run build` passed. No browser tool or Chromium binary is available in this shell; awaiting manual visual comparison (`npm run dev`) and user confirmation to lock ADR-002 in `docs/decisions.md` and `docs/system-design.md`._
 
 - [ ] **T1.3 — Deterministic Road Routing & Non-Connecting Crossing Handler (ADR-005)**
   - **Load:** `docs/system-design.md`, `docs/design-system.md`, `docs/decisions.md` (ADR-005)

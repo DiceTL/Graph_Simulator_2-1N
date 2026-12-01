@@ -3,6 +3,11 @@ import type { GraphData } from '../core/graph/index.ts';
 import { routeAllRoads } from '../core/routing/index.ts';
 import { AssetRegistry, createBuildingGroup, defaultAssetRegistry } from './buildings.ts';
 import {
+  FixedDioramaCameraController,
+  type CameraProjectionMode,
+  type CameraState,
+} from './camera.ts';
+import {
   DEFAULT_TERRAIN_DIMENSIONS,
   RENDERER_PALETTE,
   type TerrainDimensions,
@@ -31,27 +36,36 @@ export interface WorldSceneOptions {
   readonly assetRegistry?: AssetRegistry;
   readonly terrainDimensions?: TerrainDimensions;
   readonly showGrid?: boolean;
+  readonly projectionMode?: CameraProjectionMode;
+  readonly onCameraChange?: (state: CameraState) => void;
 }
 
 /**
  * Three.js WorldSceneManager.
- * Read-only consumer of pure GraphData; renders on demand when graph, grid, or viewport changes.
+ * Read-only consumer of pure GraphData; renders on demand when graph, camera, grid, or viewport changes.
  */
 export class WorldSceneManager {
   private readonly container: HTMLElement;
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene: THREE.Scene;
-  private readonly camera: THREE.PerspectiveCamera;
+  private readonly cameraController: FixedDioramaCameraController;
   private readonly assetRegistry: AssetRegistry;
   private readonly terrainGroup: THREE.Group;
   private readonly perimeterGroup: THREE.Group;
   private readonly terrainGrid: THREE.LineSegments;
   private readonly worldGroup: THREE.Group;
   private readonly resizeObserver: ResizeObserver;
+  private readonly onCameraChange?: (state: CameraState) => void;
+
+  private activePointerId: number | null = null;
+  private lastPointerX = 0;
+  private lastPointerY = 0;
+  private animationFrameId: number | null = null;
 
   constructor(container: HTMLElement, options?: WorldSceneOptions) {
     this.container = container;
     this.assetRegistry = options?.assetRegistry ?? defaultAssetRegistry;
+    this.onCameraChange = options?.onCameraChange;
     const terrainDims = options?.terrainDimensions ?? DEFAULT_TERRAIN_DIMENSIONS;
 
     this.scene = new THREE.Scene();
@@ -60,16 +74,20 @@ export class WorldSceneManager {
     const width = Math.max(container.clientWidth, 1);
     const height = Math.max(container.clientHeight, 1);
 
-    // Fixed elevated three-quarter camera showing both rooftops and facades (no free rotation)
-    this.camera = new THREE.PerspectiveCamera(34, width / height, 0.1, 200);
-    this.camera.position.set(0, 19, 21);
-    this.camera.lookAt(0, 0, 0);
+    // Fixed-angle diorama camera controller (pan + zoom + reset; free rotation strictly disabled)
+    this.cameraController = new FixedDioramaCameraController(
+      width / height,
+      options?.projectionMode ?? 'perspective',
+    );
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'default' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(width, height);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.domElement.style.display = 'block';
+    this.renderer.domElement.style.cursor = 'grab';
+    this.renderer.domElement.style.touchAction = 'none';
     container.appendChild(this.renderer.domElement);
 
     this.setupLighting();
@@ -88,6 +106,8 @@ export class WorldSceneManager {
     this.worldGroup = new THREE.Group();
     this.worldGroup.name = 'graph_world_dynamic';
     this.scene.add(this.worldGroup);
+
+    this.bindCameraEvents();
 
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(container);
@@ -120,6 +140,118 @@ export class WorldSceneManager {
     this.scene.add(fill);
   }
 
+  private bindCameraEvents(): void {
+    const dom = this.renderer.domElement;
+    dom.addEventListener('pointerdown', this.handlePointerDown);
+    dom.addEventListener('pointermove', this.handlePointerMove);
+    dom.addEventListener('pointerup', this.handlePointerUp);
+    dom.addEventListener('pointercancel', this.handlePointerUp);
+    dom.addEventListener('wheel', this.handleWheel, { passive: false });
+    dom.addEventListener('contextmenu', this.handleContextMenu);
+  }
+
+  private unbindCameraEvents(): void {
+    const dom = this.renderer.domElement;
+    dom.removeEventListener('pointerdown', this.handlePointerDown);
+    dom.removeEventListener('pointermove', this.handlePointerMove);
+    dom.removeEventListener('pointerup', this.handlePointerUp);
+    dom.removeEventListener('pointercancel', this.handlePointerUp);
+    dom.removeEventListener('wheel', this.handleWheel);
+    dom.removeEventListener('contextmenu', this.handleContextMenu);
+  }
+
+  private readonly handlePointerDown = (event: PointerEvent): void => {
+    // Allow left-drag (0) or middle-drag (1) for clamped pan; strictly ignore right-click (no orbit/rotate)
+    if (event.button !== 0 && event.button !== 1) return;
+    if (this.activePointerId !== null) return;
+
+    this.activePointerId = event.pointerId;
+    this.lastPointerX = event.clientX;
+    this.lastPointerY = event.clientY;
+    this.renderer.domElement.setPointerCapture(event.pointerId);
+    this.renderer.domElement.style.cursor = 'grabbing';
+  };
+
+  private readonly handlePointerMove = (event: PointerEvent): void => {
+    if (this.activePointerId !== event.pointerId) return;
+
+    const dx = event.clientX - this.lastPointerX;
+    const dy = event.clientY - this.lastPointerY;
+    this.lastPointerX = event.clientX;
+    this.lastPointerY = event.clientY;
+
+    const viewportHeight = Math.max(this.container.clientHeight, 1);
+    this.cameraController.panByPixels(dx, dy, viewportHeight, false);
+    this.scheduleCameraAnimation();
+  };
+
+  private readonly handlePointerUp = (event: PointerEvent): void => {
+    if (this.activePointerId !== event.pointerId) return;
+    if (this.renderer.domElement.hasPointerCapture(event.pointerId)) {
+      this.renderer.domElement.releasePointerCapture(event.pointerId);
+    }
+    this.activePointerId = null;
+    this.renderer.domElement.style.cursor = 'grab';
+  };
+
+  private readonly handleWheel = (event: WheelEvent): void => {
+    event.preventDefault();
+    const clampedDelta = THREE.MathUtils.clamp(event.deltaY, -160, 160);
+    const factor = Math.exp(-clampedDelta * 0.0014);
+    this.cameraController.zoomByFactor(factor, false);
+    this.scheduleCameraAnimation();
+  };
+
+  private readonly handleContextMenu = (event: MouseEvent): void => {
+    // Prevent native context menu on right-drag while keeping rotation permanently disabled
+    event.preventDefault();
+  };
+
+  private scheduleCameraAnimation(): void {
+    if (this.animationFrameId !== null) return;
+    const tick = () => {
+      this.animationFrameId = null;
+      const moved = this.cameraController.step();
+      if (moved) {
+        this.render();
+        this.onCameraChange?.(this.cameraController.getCurrentState());
+      }
+      if (this.cameraController.isAnimating()) {
+        this.animationFrameId = window.requestAnimationFrame(tick);
+      }
+    };
+    this.animationFrameId = window.requestAnimationFrame(tick);
+  }
+
+  /** Switch between high-angle narrow-FOV perspective and orthographic dimetric projections (ADR-002). */
+  public setProjectionMode(mode: CameraProjectionMode): void {
+    if (this.cameraController.getProjectionMode() === mode) return;
+    this.cameraController.setProjectionMode(mode);
+    this.render();
+  }
+
+  /** Smoothly zoom in by a comfortable step within configured limits. */
+  public zoomIn(): void {
+    this.cameraController.zoomByFactor(1.2, false);
+    this.scheduleCameraAnimation();
+  }
+
+  /** Smoothly zoom out by a comfortable step within configured limits. */
+  public zoomOut(): void {
+    this.cameraController.zoomByFactor(1 / 1.2, false);
+    this.scheduleCameraAnimation();
+  }
+
+  /** Smoothly reset camera pan and zoom to default diorama framing. */
+  public resetCamera(): void {
+    this.cameraController.reset(false);
+    this.scheduleCameraAnimation();
+  }
+
+  public getCameraState(): CameraState {
+    return this.cameraController.getCurrentState();
+  }
+
   /** Toggle visibility of the faint placement grid on the central terrain surface. */
   public setGridVisible(visible: boolean): void {
     if (this.terrainGrid.visible === visible) return;
@@ -149,19 +281,23 @@ export class WorldSceneManager {
   }
 
   public render(): void {
-    this.renderer.render(this.scene, this.camera);
+    this.renderer.render(this.scene, this.cameraController.activeCamera);
   }
 
   private handleResize(): void {
     const width = Math.max(this.container.clientWidth, 1);
     const height = Math.max(this.container.clientHeight, 1);
-    this.camera.aspect = width / height;
-    this.camera.updateProjectionMatrix();
+    this.cameraController.setAspect(width / height);
     this.renderer.setSize(width, height);
     this.render();
   }
 
   public dispose(): void {
+    if (this.animationFrameId !== null) {
+      window.cancelAnimationFrame(this.animationFrameId);
+      this.animationFrameId = null;
+    }
+    this.unbindCameraEvents();
     this.resizeObserver.disconnect();
     disposeObject3D(this.scene);
     this.renderer.dispose();

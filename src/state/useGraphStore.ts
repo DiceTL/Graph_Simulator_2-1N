@@ -9,6 +9,7 @@ import {
   type GraphData,
   type Point2D,
 } from '../core/graph/index.ts';
+import type { CameraProjectionMode } from '../renderer/camera.ts';
 
 /**
  * Curated 6-building starter town showcasing all 6 locked starter building styles
@@ -57,6 +58,10 @@ export function createStarterGraph(): GraphData {
 interface GraphStoreState {
   graph: GraphData;
   showGrid: boolean;
+  cameraProjection: CameraProjectionMode;
+  cameraZoom: number;
+  cameraCommandSeq: number;
+  cameraCommand: 'none' | 'zoomIn' | 'zoomOut' | 'reset';
   lastAssignedStyleId: string | null;
   lastError: string | null;
   addBuilding: (position: Point2D, buildingStyleId?: string) => void;
@@ -64,6 +69,11 @@ interface GraphStoreState {
   removeBuilding: (vertexId: string) => void;
   toggleGrid: () => void;
   setShowGrid: (visible: boolean) => void;
+  setCameraProjection: (mode: CameraProjectionMode) => void;
+  setCameraZoomDisplay: (zoom: number) => void;
+  requestCameraZoomIn: () => void;
+  requestCameraZoomOut: () => void;
+  requestCameraReset: () => void;
   resetStarterTown: () => void;
 }
 
@@ -74,6 +84,10 @@ const initialLastStyle =
 export const useGraphStore = create<GraphStoreState>((set) => ({
   graph: initialGraph,
   showGrid: false,
+  cameraProjection: 'perspective',
+  cameraZoom: 1,
+  cameraCommandSeq: 0,
+  cameraCommand: 'none',
   lastAssignedStyleId: initialLastStyle,
   lastError: null,
 
@@ -108,6 +122,19 @@ export const useGraphStore = create<GraphStoreState>((set) => ({
   toggleGrid: () => set((state) => ({ showGrid: !state.showGrid })),
 
   setShowGrid: (visible) => set({ showGrid: visible }),
+
+  setCameraProjection: (mode) => set({ cameraProjection: mode }),
+
+  setCameraZoomDisplay: (zoom) => set({ cameraZoom: zoom }),
+
+  requestCameraZoomIn: () =>
+    set((state) => ({ cameraCommand: 'zoomIn', cameraCommandSeq: state.cameraCommandSeq + 1 })),
+
+  requestCameraZoomOut: () =>
+    set((state) => ({ cameraCommand: 'zoomOut', cameraCommandSeq: state.cameraCommandSeq + 1 })),
+
+  requestCameraReset: () =>
+    set((state) => ({ cameraCommand: 'reset', cameraCommandSeq: state.cameraCommandSeq + 1 })),
 
   resetStarterTown: () => {
     const fresh = createStarterGraph();
