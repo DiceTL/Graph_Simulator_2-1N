@@ -75,13 +75,22 @@ Learning graph data structures and algorithms often feels disconnected and abstr
 - **Weighted vs. unweighted mode:**
   - **Weighted:** Each edge has a positive integer weight `1`–`99`. Visual road length is strictly independent of edge weight.
   - **Unweighted:** Each edge is treated internally as weight `1`; weight signs are hidden by default.
+- **Unrestricted logical graph degree:** Physical building entrances never impose a vertex-degree limit. Complete graphs (e.g., $K_5$, $K_6$), star hubs, dense shortest-path/MST teaching graphs, and directed nodes with multiple reciprocal neighbors must all remain constructible, bounded only by simple-graph rules.
+- **Four local building access sides, frontage slots & intelligent distribution:** Every building exposes **four local physical access sides/zones** (local Front, Right, Back, Left) that rotate with the building—aligning to cardinal world directions (`N, E, S, W`) at cardinal orientations and **diagonal world-space directions (`NE, SE, SW, NW`)** at diagonal orientations. Within an access zone, a bounded **shared forecourt** may organize multiple individual **frontage slots / road approaches** (for example, up to 3 frontage slots across a `3.0`-wide cardinal facade, or up to 12 around a building when open terrain permits). Any such multi-slot figure is strictly a possible local physical arrangement—never a maximum graph degree or global connection capacity. Multiple logical edges may share any access zone or slot, and the routing system distributes all incident edges deterministically (see [decisions.md](./decisions.md) ADR-005).
+- **Predefined discrete building orientations (prototype-gated):** Buildings target eight discrete orientations (`0°`, `45°`, `90°`, `135°`, `180°`, `225°`, `270°`, `315°`); arbitrary continuous rotation is not permitted. Diagonal orientations (`45°`, `135°`, `225°`, `315°`) are subject to a mandatory Phase 1 visual prototype gate (`ADR-011`) before finalizing persistence in `schemas/project.schema.json`. Rotating a building preserves its stable ID, label, incident edges, and edge weights while recalculating connected roads.
 - **Stable vertex identity & labels:**
-  - Every building maps to one vertex with a stable internal ID, unique display label (e.g., `A`, `B`, `C`), saved building appearance asset, and 2D ground position.
-  - Moving or renaming a vertex must never change its internal ID or graph connectivity.
+  - Every building maps to one vertex with a stable internal ID, unique display label (e.g., `A`, `B`, `C`), saved building appearance asset, 2D ground position, and discrete orientation (pending `T1.7` schema freeze).
+  - Moving, rotating, or renaming a vertex must never change its internal ID or graph connectivity.
   - Deleting a vertex removes all incident edges and must not re-letter or recycle labels of remaining vertices (e.g., deleting `C` from `A,B,C,D,E` leaves `A,B,D,E`, and the next created vertex receives `F`).
-- **Automatic road routing & crossings:**
-  - Selecting two buildings automatically generates road geometry connecting their entrances while avoiding obstacles and updating when buildings move.
-  - **Visual road crossings are never graph vertices.** Crossing roads without a vertex must route around or use a clear overpass/underpass; connections exist only when explicitly modeled in the graph.
+- **Automatic road routing, shared-node forecourts & non-incident crossings:**
+  - Selecting two buildings automatically generates road geometry connecting their physical entrances while avoiding obstacles and updating when buildings move or rotate.
+  - **Legitimate shared-node intersections:** Multiple edges incident to the same graph vertex may converge into a bounded, geometry-derived shared-node access forecourt near that building (see [decisions.md](./decisions.md) ADR-005). Unbounded plaza expansion is prohibited, and physical forecourt space constraints must never restrict logical graph degree.
+  - **Relationship-aware road sharing:** Incident edges may share pavement near their common endpoint, while unrelated (non-incident) edges must not receive an artificial sharing discount and should use separate corridors whenever space permits.
+  - **Non-incident crossings are never graph vertices:** Crossing roads without a shared endpoint must route around via detour when practical or use a raised overpass when unavoidable—never a misleading flat 4-way or flat T-junction.
+- **Persistent visual edge identity & canonical road labels:**
+  - Every logical graph edge must retain a distinct, selectable visual identity even when sharing road corridors or forecourts. Clicking a road selects its complete logical edge, highlights both endpoint buildings, emphasizes its full label, and synchronizes with the Adjacency Matrix and Adjacency List (and vice versa).
+  - **Canonical road label notation:** Undirected weighted `A – B | 5`; Directed weighted `A → B | 5`; Undirected unweighted `A – B`; Directed unweighted `A → B`; unambiguous compact resting weight `5`. Never use `A ↔ B` for an undirected edge; reciprocal directed edges (`A → B` and `B → A`) must remain visually distinct.
+  - **Ambiguity-aware resting labels & setting:** Compact numeric labels (`5`) appear at rest only when an edge is visually unambiguous; partially shared, reciprocal, junction-crowded, or fallback routes automatically display full endpoint-and-weight labels. Graph Settings must also provide an optional **`Always Show Full Edge Labels`** toggle.
 - **Deterministic ordering & tie-breaking:**
   - Neighbor processing order defaults deterministically to vertex creation / internal-ID order (if an optional ordering setting is added later, display it clearly and apply it identically to simulation and C explanations).
   - Ties in Dijkstra, Prim, and Kruskal must resolve deterministically per [data-model.md](./data-model.md).
@@ -138,20 +147,24 @@ All algorithms operate purely on the shared graph model and emit deterministic e
 
 ### 4.6 Project Persistence & World Utilities
 
-- **Undo / Redo** for graph-editing actions.
-- **Save & Reopen** projects preserving stable vertex IDs, display labels, edge IDs, direction, weights, building asset assignments, 2D positions, and graph settings.
+- **Undo / Redo** for graph-editing actions (including building placement, movement, rotation, renaming, appearance change, road creation/editing, and deletion).
+- **Save & Reopen** projects preserving stable vertex IDs, display labels, edge IDs, direction, weights, building asset assignments, 2D positions, discrete orientations (once finalized in `T1.7`), and graph settings (including `Always Show Full Edge Labels`).
 - **Export / Import JSON** in the documented project schema ([data-model.md](./data-model.md)).
-- **World utilities:** Generate Random Graph, Auto Arrange, Toggle Grid, Reset Camera Position, Graph Settings, Clear World (with confirmation), and optional screenshot export.
+- **World utilities:** Generate Random Graph, Auto Arrange, Toggle Grid, Reset Camera Position, Graph Settings (`Directed/Undirected`, `Weighted/Unweighted`, `Always Show Full Edge Labels`, `Sound Effects`, `Reduced Effects`), Clear World (with confirmation), and optional screenshot export.
 - **Tactile sound effects:** Subtle, pleasant audio feedback for core graph-building and simulation actions (placing a building, connecting a road, erasing, algorithm step / edge examination pulse, edge accepted, edge rejected / validation error, algorithm completion) with a persistent **Mute / Sound Effects toggle**.
 
-### 4.7 Deferred / Post-MVP Learning Enhancements (Phase 4–5)
+### 4.7 Deferred Presentation Polish (Phase 4) & Post-MVP Learning Enhancements (Phase 5)
 
 Tracked for later phases only after core graph editing and all 6 algorithm variants are reliable:
 
-- On-demand **Graph Analysis panel** (vertex/edge counts, directed/weighted flags, connectivity, connected component count, cycle detection, isolated vertices, optional density).
-- **Editable Scenario Templates** (Social network, Navigation network, Computer network, Utility/connection planning) that load into the main editor.
-- **Algorithm Comparison Mode** (BFS vs. DFS, Iterative vs. Recursive DFS, Prim vs. Kruskal on the same graph).
-- **Optional Challenge Mode** (predict traversal order, shortest path, next Prim edge, or Kruskal accept/reject, then verify by running).
+- **Phase 4 Presentation Polish (`T4.2` — must not delay Phase 1–3):**
+  - **Layer-by-layer building construction animation:** Practical stage-grouped bottom-to-top reveal upon confirming single building placement (Foundation → Bottom layer → Upper layers → Architectural details → Roof → Final settle). Must be skippable, instantly bypassed on bulk operations (load, random graph, reset, undo/redo) and `Reduced Effects`, and immediately snap-complete without blocking if the user edits or starts a simulation mid-animation.
+  - **Optional animated road formation:** Subtle progressive reveal when creating a single road, subject to the same `Reduced Effects` and non-blocking guarantees.
+- **Phase 5 Post-MVP Learning Enhancements:**
+  - On-demand **Graph Analysis panel** (vertex/edge counts, directed/weighted flags, connectivity, connected component count, cycle detection, isolated vertices, optional density).
+  - **Editable Scenario Templates** (Social network, Navigation network, Computer network, Utility/connection planning) that load into the main editor.
+  - **Algorithm Comparison Mode** (BFS vs. DFS, Iterative vs. Recursive DFS, Prim vs. Kruskal on the same graph).
+  - **Optional Challenge Mode** (predict traversal order, shortest path, next Prim edge, or Kruskal accept/reject, then verify by running).
 
 ---
 
@@ -178,7 +191,11 @@ The following are **deliberate v1 restrictions** (not bugs). Whenever a user att
 - No vertical/3D-depth placement of buildings (placement stays on the 2D logical ground plane).
 - No executing arbitrary user-written C code or defining custom graph algorithms.
 - No algorithms beyond the initial set (excludes Bellman-Ford, Floyd-Warshall, A*, topological sort, matching, network flow, TSP).
-- No treating visual road crossings as implicit graph vertices or connections.
+- No treating visual road crossings as implicit graph vertices or connections, and no flat 4-way or flat T-junctions between non-incident edges.
+- No hard logical vertex-degree limit imposed by physical building entrances.
+- No arbitrary continuous building rotation angles (only discrete predefined orientations per `ADR-011`).
+- No unbounded geometric expansion of road intersections/plazas.
+- No using `A ↔ B` notation for undirected edges.
 
 ---
 
@@ -192,7 +209,11 @@ The following are **deliberate v1 restrictions** (not bugs). Whenever a user att
 - **Duplicate or empty vertex labels:** Rejected or resolved cleanly with clear validation feedback; internal IDs remain unaffected.
 - **Deleting a building with incident roads:** Atomically removes the vertex and all incident edges in one undoable action without re-labeling remaining vertices.
 - **Mode switch with existing edges:** Triggers explicit confirmation and weight/direction conflict resolution before mutating the graph.
-- **Keyboard shortcuts during text entry:** Suppressed whenever an input/textarea/editable title has focus.
+- **High-degree hub vertices (`> 4` incident edges):** Logical edge creation always succeeds under simple-graph rules; physical connections distribute across the building's four local access sides/zones, individual frontage slots, bounded shared forecourts, and nearby secondary corridors without degrading into an unusable visual blob.
+- **Shared-corridor road selection:** Clicking a road segment shared by multiple edges provides predictable, deterministic edge selection or switching without silently selecting an unrelated edge.
+- **Rotation during placement/movement into invalid space:** Rotating a preview (`Q`/`E` or UI button) into a collision with another building, road, or board edge immediately flips preview feedback to invalid and blocks confirmation without mutating graph state.
+- **Interrupting Phase 4 construction animation:** Moving, rotating, connecting, deleting, or starting a simulation while a building is mid-construction snaps the visual to its completed state immediately with zero state corruption.
+- **Keyboard shortcuts during text entry:** Suppressed whenever an input/textarea/editable title has focus (including `Q`/`E` rotation shortcuts).
 
 ---
 
@@ -207,13 +228,16 @@ The following are **deliberate v1 restrictions** (not bugs). Whenever a user att
 ### Testable Acceptance Criteria
 
 #### Graph Editor
-- [ ] Placing a building creates exactly one vertex with a stable internal ID, unique label, and persisted cosmetic building style.
-- [ ] Building a road creates exactly one edge in the graph model and visibly connects to both target buildings.
-- [ ] Moving a building updates connected road geometry without altering graph connectivity or internal IDs.
+- [ ] Placing a building displays a grid-snapped holographic preview with live rotation (`Q`/`E` and UI controls) and creates exactly one vertex with a stable internal ID, unique label, persisted cosmetic building style, and discrete orientation upon valid confirmation.
+- [ ] Invalid placements or cancelled moves never mutate graph data or pollute Undo/Redo history.
+- [ ] Building a road creates exactly one edge in the graph model, supports unrestricted vertex degree (e.g., $K_6$, star hubs), and connects cleanly to the building's four local access sides/zones, frontage slots, and bounded shared-node forecourts.
+- [ ] Moving or rotating a building previews/updates connected road geometry without altering graph connectivity, edge weights, or internal IDs.
 - [ ] Deleting a building atomically removes all incident edges and does not rename remaining vertices.
 - [ ] Duplicate/empty labels, self-loops, and same-direction parallel edges are rejected with an explanation.
-- [ ] Reciprocal directed edges (`A → B`, `B → A`) are supported in directed mode.
-- [ ] Visual road crossings without a vertex do not create graph connections.
+- [ ] Reciprocal directed edges (`A → B`, `B → A`) are supported and visually distinguishable in directed mode.
+- [ ] Non-incident road crossings detour or render as raised overpasses (never flat 4-way or bypassed T-junctions) and never create graph connections.
+- [ ] Every road retains persistent visual edge identity across shared corridors, uses canonical labels (`A – B | 5`, `A → B | 5`, compact resting `5` only when unambiguous; never `↔`), and supports `Always Show Full Edge Labels`.
+- [ ] Clicking any road selects its complete logical route, highlights both endpoint buildings, displays its full label, and synchronizes bidirectionally with Matrix and List.
 - [ ] Switching directed/undirected mode with existing edges requires explicit confirmation.
 
 #### Representations & C Companion

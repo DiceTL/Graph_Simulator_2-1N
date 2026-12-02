@@ -41,6 +41,9 @@
 | `--ui-text-primary` | Primary HUD labels & code chrome | `#2D2B28` | High-contrast warm charcoal |
 | `--ui-text-muted` | Secondary captions & hints | `#6B665E` | Used for step counters and contextual tips |
 | `--ui-accent-active` | Active tab/tool highlight | `#EFE2CC` / `#B67832` | Soft warm amber tint + accent stroke |
+| `--preview-valid` | Holographic preview valid tint & footprint highlight | `#14B8A6` (opacity `~0.48`) | Soft translucent teal indicating unobstructed placement/move |
+| `--preview-invalid` | Holographic preview invalid tint & footprint highlight | `#D9534F` (opacity `~0.48`) | Muted coral-red indicating collision, out-of-bounds, or road conflict |
+| `--road-highlight-select` | Interactive per-edge selection/hover route ribbon | `#06B6D4` / `#F59E0B` | Crisp luminous center ribbon tracing one logical edge over shared pavement |
 
 ### 2.2 Canonical Algorithm-State Visual Language (Corrected from Reference)
 
@@ -87,7 +90,9 @@
 ### Design & Assignment Rules
 - Vary silhouettes, roofs (pitched, stepped-gable, flat, timber-framed, civic clock/tower), heights, windows, and warm facades while keeping one cohesive architectural style.
 - **Non-semantic variety:** Building type never implies algorithmic weight, priority, or role—a bakery and a cottage are equal vertices.
-- **Compatible footprints:** All building models conform to a shared logical footprint bounding box (e.g., 2×2 or 3×3 ground grid units) and expose explicit **road entrance/connection anchor points** so automatic roads always terminate cleanly.
+- **Compatible footprints & 4-side stone thresholds:** All building models conform to a shared logical footprint (`3.0×3.0` ground units, `BUILDING_HALF_FOOTPRINT = 1.5`) and expose **four local physical access sides/zones** (local Front `+Z`, Right `+X`, Back `-Z`, Left `-X`) around the shared stone foundation plinth. These four local facade directions rotate with `vertex.orientation`, aligning with cardinal world directions (`N, E, S, W`) at `0°/90°/180°/270°` and diagonal world-space directions (`NE, SE, SW, NW`) at `45°/135°/225°/315°`.
+  - **Preserve existing 6 facades:** Do **not** add doors to every side of a building just to accommodate graph edges. Keep existing primary front (`+Z`) doors, rear (`-Z`) doors, porches, awnings, windows, and silhouettes intact. Connect roads cleanly via subtle stone entrance thresholds or plinth aprons, applying only minimal local adjustments where decorative elements (such as a low window flower box) directly collide with a connected side entrance. Unused sides must never look like mandatory entrances.
+- **Predefined discrete orientations (ADR-011 prototype-gated):** Target eight discrete orientations (`0°, 45°, 90°, 135°, 180°, 225°, 270°, 315°`) rotating the building and its batched thin black architectural outlines together while keeping the floating vertex label upright. Diagonal orientations must pass the Phase 1 visual prototype quality bar (outline anti-aliasing, curb/driveway seam cleanliness, zero Z-fighting, footprint readability) before schema lock-in.
 - **No immediate repeats:** New vertex placement cycles/selects from available designs without repeating the immediately preceding style when other styles exist.
 - **Stable persistence:** A building's `buildingStyleId` is stored in the project data and never randomizes across reloads; users can change it via `Edit → Change Appearance`.
 
@@ -104,20 +109,28 @@ Future expansions (Phase 5): modern house, library, station, small utility/indus
 
 ---
 
-## 5. Roads, Crossings, Arrows & Weight Signposts
+## 5. Roads, Forecourts, Crossings, Arrows & Road Labels
 
-- **Physical road geometry:** Consistent width across the town, warm mid-grey asphalt surface, pale stone curbs, and dashed off-white centerlines on straight/curved segments.
-- **Clean connections:** Road meshes must meet building entrance anchors flush—never stopping short on bare terrain.
-- **Directional mode arrows:** Crisp, high-contrast chevron/arrow markings inlaid on the asphalt pointing from `source → target`. Reciprocal directed edges (`A → B` and `B → A`) render as clearly separated dual directional lanes or parallel offset tracks so both directions and weights remain distinct.
-- **Non-connecting crossings:** Whenever two edges cross without a shared vertex, render a **raised miniature overpass/bridge** (with clear vertical separation and shadow) or route one road cleanly around the other—never a flat 4-way intersection.
-- **Weight signposts (Weighted mode):** Compact, camera-readable roadside wooden signposts or floating sign badges placed near the road midpoint, clear of bends, crossings, arrows, and buildings. Consistent size and upright orientation (correcting the tilted/tiny signs in `warm-town-reference.webp`). Hidden by default in unweighted mode.
+- **Physical road geometry:** Consistent width across the town (`1.0` grid cell = `0.76` warm mid-grey asphalt + `0.12` pale stone curbs on unconnected sides), raised stone corner curb blocks, and dashed off-white centerlines on straight, corner, and junction segments. Strict vertical Y-layer separation prevents Z-fighting (`ground < asphalt < markings < arrows < crossing/highlight overlays < raised curbs < overpass deck`).
+- **Clean connections & diagonal driveway transitions:** Road meshes must meet building foundation thresholds flush—never stopping short on bare terrain. For diagonal orientations (subject to `ADR-011` prototype validation), connect rotated plinth faces to the orthogonal road grid via short, clean beveled/mitered driveway transitions with matching corner-curb removal on the receiving tile so there is zero Z-fighting or protruding curb post.
+- **Bounded shared-node forecourts (legitimate shared-vertex access):**
+  - **Access terminology:** Distinguish (a) a building's **four local access sides/zones** (rotating into cardinal or diagonal world directions), (b) individual **frontage slots / road approaches** within an access zone (e.g., 1–3 adjacent branches along a `3.0`-wide cardinal facade), and (c) the **shared forecourt** organizing those approaches. Illustrative totals (such as up to 12 frontage slots across four 3-slot cardinal sides) represent a possible local physical layout only—never a logical degree limit or global cap.
+  - **Cardinal orientations:** Multiple approaches converging on the same access zone may be organized by a bounded, unified paved frontage forecourt flush with the `3.0`-wide (`3`-cell) building plinth: candidate tiers are `1×1` (single frontage slot), `2×1` or `3×1` frontage forecourt (continuous asphalt with outer perimeter curbs only, organizing 2–3 distinct frontage slots / parallel street branches), and optional `3×2` collector apron only when open terrain permits. Nearby buildings constrain expansion cleanly; excess approaches multiplex and distribute across other access sides and nearby organized corridors.
+  - **Diagonal orientations:** Use compact beveled access aprons on the rotated diagonal access sides (`NE, SE, SW, NW`) rather than forcing rectangular multi-cell forecourts onto diagonal facades, distributing additional approaches across available diagonal access sides and nearby organized corridors without creating awkward extra T-junctions.
+- **Directional mode arrows:** Crisp, high-contrast directional chevron markings inlaid on the asphalt pointing from `source → target`. Reciprocal directed edges (`A → B` and `B → A`) render as clearly separated dual directional lanes (`±0.28` lateral offset) so both directions and weights remain distinct.
+- **Non-incident crossings:** Whenever two edges without a shared vertex cross, prefer a detour; when unavoidable, render a **raised miniature overpass/bridge** (`Y_OVERPASS_DECK`) with vertical clearance, bridge rails, and shadow—never a flat 4-way intersection or a bypassed flat T-junction.
+- **Canonical road labels & ambiguity-aware signposts:**
+  - **Notation:** Undirected weighted `A – B | 5`; Directed weighted `A → B | 5`; Undirected unweighted `A – B`; Directed unweighted `A → B`; compact unambiguous resting weight `5`. **Never use `A ↔ B` for undirected edges.**
+  - **Resting readability:** Compact numeric mileposts (`5`) are permitted only on visually unambiguous exclusive segments. Partially shared, junction-crowded, reciprocal directed, or fallback routes automatically display full endpoint-and-weight plaques (`A – B | 5` / `A → B | 5`), or all edges show full labels when `Always Show Full Edge Labels` is enabled. Maintain width-aware signpost spacing so wide plaques never overlap buildings, junctions, or neighboring signs. Hidden by default in unweighted mode except on hover/selection.
+  - **Hover / Selected badge:** Hovering or selecting any edge (weighted or unweighted) elevates a high-contrast camera-facing pill (`depthTest: false`) showing its full canonical label, readable in both angled perspective and top-down/orthographic views.
+- **Per-edge route highlight overlay:** Selecting, hovering, or running an algorithm step renders a continuous luminous ribbon tracing only that logical edge's route (respecting lane offset and stepping cleanly onto overpass decks when elevated) on top of shared pavement, visually distinguishing it from co-located edges.
 
 ---
 
 ## 6. Terrain & Environmental Decoration
 
-- **Buildable area:** Flat, finite rectangular plot (prototype size `40×40` logical units; architecture must allow expansion without breaking coordinates).
-- **Optional grid:** Faint, toggleable placement grid blended subtly into `--terrain-ground`.
+- **Buildable area:** Flat, finite rectangular plot (current calibrated buildable area `34×24` logical units with `1.9` perimeter grass border and `0.45` wood rim; architecture must allow expansion without breaking coordinates).
+- **Optional grid:** Faint, toggleable `1.0`-unit placement grid blended subtly into `--terrain-ground`.
 - **Perimeter-only foliage:** Sparse voxel trees, raised flower beds, low hedges, and rocks placed exclusively along the outer border strip. Decorations must never intrude on buildable cells or occlude buildings, roads, labels, or the NPC.
 
 ---
@@ -153,3 +166,11 @@ Audio cues must feel warm, crisp, and restrained—like placing wooden architect
 | **Edge Accepted (MST / Path)** | Warm ascending two-note chime |
 | **Edge Rejected / Invalid Edit** | Short, soft muted low thud (non-jarring) |
 | **Algorithm Completed** | Clean, brief major-triad resolution chime |
+
+---
+
+## 10. Deferred Presentation Animations (Phase 4 — `T4.2`)
+
+- **Layer-by-layer building construction (stage-grouped reveal):** On single-building placement confirmation, reveal the building bottom-to-top in ~400–550ms across cohesive architectural stages—(1) Foundation plinth, (2) Bottom wall tier, (3) Upper wall tiers, (4) Architectural details (windows, doors, trim), (5) Roof/tower, (6) Batched outline snap & subtle settle—preserving 100% of the final building geometry without expensive voxel-by-voxel disassembly.
+- **Bypass & safety rules:** Instantly complete/skip on bulk operations (`Load JSON`, `Reset Town`, `Generate Random Graph`, `Undo/Redo`), when `Reduced Effects` / `prefers-reduced-motion` is enabled, or immediately upon any edit or simulation start targeting the building.
+- **Optional animated road formation:** Subtle progressive tile wave on single-edge creation, subject to identical `Reduced Effects` and non-blocking guarantees. Do not add continuous idle atmospheric animations that break demand-driven idle rendering.

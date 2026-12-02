@@ -14,7 +14,7 @@ Per [constitution.md](./constitution.md#93-schema-freeze-lifecycle), schemas pro
 
 | Contract | File | Version | Status | Notes |
 |---|---|---|---|---|
-| **Graph & Project Persistence** | `schemas/project.schema.json` | `1.0.0-draft` | **Drafted** | Review and freeze before completing Phase 1 persistence/routing lock-in. |
+| **Graph & Project Persistence** | `schemas/project.schema.json` | `1.0.0-draft` | **Drafted** | **Do not modify or freeze** until the `ADR-011` eight-orientation visual prototype gate (`T1.3a`) passes; review and freeze at `T1.7` with finalized `Vertex.orientation`, `GraphSettings.alwaysShowFullEdgeLabels`, and calibrated `34×24` world default. |
 | **Execution Event & Step Snapshot** | `schemas/execution-event.schema.json` | `1.0.0-draft` | **Drafted** | Review and freeze before implementing Phase 2 algorithms & C/WASM bridge. |
 
 ---
@@ -30,7 +30,7 @@ Root persistence object representing a saved or exported Graph World town:
 | `name` | `string` | Non-empty trimmed string, `1..80` chars. Default: `"My Graph"`. |
 | `createdAt` | `string` | ISO-8601 timestamp. |
 | `updatedAt` | `string` | ISO-8601 timestamp. |
-| `world` | `WorldBounds` | Logical 2D buildable bounds (`width`, `height`; prototype default `40×40`), `showGrid: boolean`. |
+| `world` | `WorldBounds` | Logical 2D buildable bounds (`width`, `height`; calibrated buildable default `34×24` matching `DEFAULT_BUILDABLE_AREA`), `showGrid: boolean`. |
 | `camera` | `CameraState` | Fixed-angle camera pan target (`panX`, `panY`) and `zoom` scalar. Must **not** store arbitrary pitch/yaw overrides. |
 | `graph` | `GraphData` | Canonical graph settings, counters, vertices, and edges. |
 
@@ -40,15 +40,17 @@ Root persistence object representing a saved or exported Graph World town:
 | `directed` | `boolean` | Graph-wide direction mode (`false` = undirected, `true` = directed). |
 | `weighted` | `boolean` | Graph-wide weight mode (`false` = unweighted, `true` = weighted). |
 | `neighborOrder` | `"creation"` \| `"label"` | Default `"creation"` (ascending `Vertex.createdAtSeq`). Controls neighbor traversal order across simulation, Matrix/List, and C code explanations. |
+| `alwaysShowFullEdgeLabels` | `boolean` *(optional / pending `T1.7`)* | `[Pending T1.7 Schema Update]` Default `false`. When `true`, displays full canonical endpoint-and-weight labels (`A – B \| 5`, `A → B \| 5`) on all weighted roads instead of ambiguity-aware compact resting labels. |
 
 ### 2.3 `Vertex`
 | Field | Type | Constraints / Rules |
 |---|---|---|
-| `id` | `string` | Stable opaque internal ID (e.g., `"v_1"`). Immutable across moves, renames, and saves. |
+| `id` | `string` | Stable opaque internal ID (e.g., `"v_1"`). Immutable across moves, rotations, renames, and saves. |
 | `label` | `string` | Unique, non-empty trimmed display label (`1..16` chars, default auto-assigned `"A"`, `"B"`, ..., `"Z"`, `"AA"`, ...). Case-insensitive uniqueness enforced `[Assumption]`. |
 | `createdAtSeq` | `integer` | Strictly increasing monotonic integer (`>= 1`). Never reused after deletion. |
 | `position` | `{ x: number, y: number }` | Logical 2D ground-plane coordinate within `world` bounds. |
 | `buildingStyleId` | `string` | Curated asset key (e.g., `"cottage_terracotta"`, `"timber_house"`, `"stepped_townhouse"`, `"bakery_shop"`, `"brick_apartment"`, `"clock_hall"`). Stable across saves/reloads. |
+| `orientation` | `0 \| 45 \| 90 \| 135 \| 180 \| 225 \| 270 \| 315` *(pending `T1.3a` / `T1.7`)* | **`[Proposed / Pending ADR-011 Visual Prototype Gate]`** Discrete building orientation in degrees (default `0`). Arbitrary continuous angles are forbidden. **Schema restriction:** Do **not** add to or freeze in `schemas/project.schema.json` until `T1.3a` validates diagonal orientations; if `T1.3a` fails visual acceptance, restrict to `0 \| 90 \| 180 \| 270` at `T1.7`. |
 
 ### 2.4 `Edge`
 | Field | Type | Constraints / Rules |
@@ -76,8 +78,14 @@ All graph mutations and JSON imports must satisfy these invariants atomically:
    - If `directed === true`: at most one edge may exist for any ordered pair `(sourceId, targetId)`. Reciprocal edges `(u, v)` and `(v, u)` are distinct and permitted.
 4. **Weight domain:** `Number.isInteger(edge.weight) && edge.weight >= 1 && edge.weight <= 99`. Effective algorithm weight is `settings.weighted ? edge.weight : 1`.
 5. **Unique vertex labels:** No two vertices may share the same trimmed label (case-insensitive check `[Assumption]`).
-6. **Non-overlapping footprints:** Two buildings' 2D ground footprints must not overlap on the logical ground plane.
-7. **Crossings are non-topological:** Geometric intersection of two rendered road polylines never creates a vertex or edge in `GraphData`.
+6. **Unrestricted logical vertex degree:** Physical building access sides/zones (four local sides rotating into cardinal or diagonal world-space directions), individual frontage slots within a zone (e.g., an illustrative 12-slot local arrangement across four 3-slot cardinal sides), and bounded forecourts are purely spatial arrangements and **never** impose a maximum vertex degree or global connection capacity. Simple-graph limits alone govern valid edge sets.
+7. **Non-overlapping footprints & exact rotated occupancy:** Two buildings' 2D footprints must not overlap on the logical ground plane, and placement validation must evaluate exact rotated geometry (e.g., 2D OBB/SAT) rather than treating a rotated building's entire AABB as occupied. Specifications and validators must explicitly distinguish five spatial concepts:
+   1. **Actual rotated building footprint** (the exact `3.0×3.0` plinth polygon rotated by `orientation`).
+   2. **Axis-aligned bounding box (AABB)** (circumscribed `4.24×4.24` span at `45°`—for coarse culling only, not final collision).
+   3. **Grid cells whose centers lie inside the footprint** (e.g., `9` cells at cardinal angles; `13`-cell diamond at `45°`—not a complete collision boundary by itself).
+   4. **Grid cells whose physical `1.0×1.0` areas intersect the footprint** (used when checking building-to-road overlap).
+   5. **Additional clearance reserved for roads, curbs, and forecourts** (obstacle inflation / minimum separation for clean routing).
+8. **Crossings and shared pavement are non-topological:** Geometric intersection of two rendered road polylines—whether at a raised overpass, shared corridor, or shared-node forecourt—never creates a vertex or edge in `GraphData`. Every edge maintains its logical identity solely from `GraphData.edges`.
 
 ---
 

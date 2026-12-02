@@ -50,7 +50,7 @@ Graph World is a **single-canvas desktop-first workspace** without page navigati
 Top Bar
 ├── Project Menu (New, Save/Export JSON, Import JSON, optional Screenshot, Clear World)
 ├── Editable Project Name ("My Graph")
-└── Global Actions: Undo | Redo | Sound Toggle (Mute/Unmute) | Settings (Directed/Undirected, Weighted/Unweighted, Sound Effects, Reduced Effects) | Help & Shortcuts
+└── Global Actions: Undo | Redo | Sound Toggle (Mute/Unmute) | Settings (Directed/Undirected, Weighted/Unweighted, Always Show Full Edge Labels, Sound Effects, Reduced Effects) | Help & Shortcuts
 
 Left Toolbox (Collapsed by default; closing does NOT cancel active tool)
 ├── Build: Place Building | Build Road | Select | Erase | Edit
@@ -82,17 +82,19 @@ Start on an empty plot with concise, dismissible contextual prompts—never a bl
 ### 3.2 Active Tool Guidance & Core Build Interactions
 Whenever a build tool is active, show a compact non-blocking contextual hint banner (e.g., top-center below the top bar) and keep the active tool badge visible even when the Toolbox closes:
 
-- **Place Building (`N`):** Hint `"Place Building — Click an empty location."` Clicking a valid unobstructed ground position places a building from the curated collection (avoiding immediate asset repetition), assigns the next non-recycled label (`A`, `B`, ...), and records an undoable edit.
-- **Build Road (`R`):** Hint `"Build Road — Select a starting building, then a destination."` Clicking building 1 highlights it; clicking building 2 validates simple-graph rules, auto-routes a road between entrances, prompts/defaults weight in weighted mode (`1`–`99`), and shows an inline explanation if rejected (self-loop or duplicate same-direction edge).
-- **Select (`V`):** Hint `"Select — Click a building or road to inspect it."` Opens the compact contextual object menu near the selected object without obstructing adjacent objects. Dragging a selected building moves it across the 2D ground plane while dynamically re-routing connected roads.
-- **Edit:** Opens quick inline editing for building appearance/label or road weight/direction.
-- **Erase (`X`):** Clicking a building deletes the vertex + incident edges atomically; clicking a road deletes the edge.
+- **Place Building (`N`):** Hint `"Place Building — Click a valid plot location. Press Q / E to rotate."` Displays a **holographic placement preview** (semi-transparent model of the actual building to be placed) that follows the pointer, snaps to the grid, reflects the active orientation, highlights occupied footprint cells, indicates the primary entrance and road-access side, and clearly distinguishes valid vs. invalid placement states (with a concise reason cue when invalid). Users can rotate the preview via `Q` (45° CCW), `E` (45° CW), or clickable CW/CCW rotate controls in the active tool banner **without exiting Place Building mode**; every rotation immediately updates the preview model, footprint, highlighted cells, connection ports, and validity. Clicking an invalid location shows non-blocking feedback and never mutates graph data. Clicking a valid location places the building, assigns the next non-recycled label (`A`, `B`, ...), and records an undoable edit.
+- **Build Road (`R`):** Hint `"Build Road — Select a starting building, then a destination."` Clicking building 1 highlights it; clicking building 2 validates simple-graph rules, auto-routes a road across available building ports (never capped at degree 4), prompts/defaults weight in weighted mode (`1`–`99`), and shows an inline explanation if rejected (self-loop or duplicate same-direction edge).
+- **Select (`V`):** Hint `"Select — Click a building or road to inspect it. Drag a building to move."` Opens the compact contextual object menu near the selected object without obstructing adjacent objects.
+  - **Moving an existing building:** Dragging a selected building (or choosing `Move` from its contextual menu) activates the same **holographic preview** at the proposed destination, supporting live `Q`/`E` and UI rotation while moving, showing occupied footprint cells and placement validity, and displaying lightweight preview geometry for adjusted incident roads (recomputed only when the snapped grid position or orientation changes). Confirming a valid drop commits an undoable move/rotate edit; pressing `Esc` or releasing on an invalid location cancels cleanly without altering committed graph state.
+  - **Selecting a road & shared-tile disambiguation:** Clicking a road identifies its complete logical edge—highlighting the full route (preserving lane offset and overpass elevation), highlighting both endpoint buildings, displaying its complete endpoint-and-weight label, and syncing with Matrix/List. Hit testing prioritizes (1) selectable edge signposts/directional markers, (2) per-edge lane/overpass picking regions, and (3) shared pavement tiles. When clicking shared pavement traversed by a single edge, select it immediately; when multiple edges genuinely overlap the clicked tile, hover previews the primary edge with a multi-edge hint (`+N more`), repeated clicks cycle deterministically through co-located edges, and the Road Selected menu provides a compact edge-switcher control so users never guess or silently select an unrelated edge.
+- **Edit:** Opens quick inline editing for building appearance/orientation/label or road weight/direction.
+- **Erase (`X`):** Clicking a building deletes the vertex + incident edges atomically; clicking a road deletes the edge (using the same unambiguous edge picking).
 
 ### 3.3 Contextual Object Menus
 All contextual actions must be accessible via normal left-click selection (right-click context menu may be supported as a shortcut, never the sole entry point):
 
-- **Building Selected Menu:** `Rename` | `Connect / Build Road` | `Properties` | `Change Appearance` | `Delete`
-- **Road Selected Menu:** `Edit Weight` (in weighted mode, `1`–`99`) | `Change Direction` (in directed mode: reverse or add reciprocal edge if absent) | `Edit Road Appearance` (optional) | `Delete Connection`
+- **Building Selected Menu:** `Rename` | `Connect / Build Road` | `Rotate (CCW / CW)` | `Move` | `Properties` | `Change Appearance` | `Delete`
+- **Road Selected Menu:** `[Co-located Edge Switcher (only when clicked on a multi-edge shared tile)]` | `Edit Weight` (in weighted mode, `1`–`99`) | `Change Direction` (in directed mode: reverse or add reciprocal edge if absent) | `Edit Road Appearance` (optional) | `Delete Connection`
 
 ### 3.4 Directed / Undirected Conversion Flow
 When toggling between Undirected and Directed mode while edges already exist:
@@ -115,9 +117,9 @@ When toggling between Undirected and Directed mode while edges already exist:
 4. Exiting simulation clears all algorithm overlays (rings, beacons, road pulses, distance badges, NPC) and restores normal editing mode.
 
 ### 3.6 Bidirectional Inspector Highlighting
-- Clicking or hovering a cell `(u, v)` in the **Matrix** tab highlights buildings `u`, `v`, and road `(u, v)` (if present) in the 3D world.
-- Clicking or hovering an entry in the **List** tab highlights the source building, target neighbor, and connecting road in the 3D world.
-- Selecting a building or road in the world subtly highlights its corresponding row/entry when Matrix or List is open.
+- Clicking or hovering a cell `(u, v)` in the **Matrix** tab highlights buildings `u`, `v`, and road `(u, v)`'s complete logical route (preserving lane offset, overpass elevation, and full endpoint-and-weight label) in the 3D world.
+- Clicking or hovering an entry in the **List** tab highlights the source building, target neighbor, and connecting road route + full label in the 3D world.
+- Selecting or hovering a building or road in the 3D world highlights its corresponding row, cell, or entry when Matrix or List is open.
 
 ### 3.7 Camera Interaction
 - **Allowed:** Pan (click-drag with spacebar/middle-mouse or pan gesture) and Zoom (mouse wheel / trackpad pinch / `+`/`-` zoom controls within comfortable readability limits), plus `Reset Camera Position`.
@@ -131,8 +133,8 @@ When toggling between Undirected and Directed mode while edges already exist:
 |---|---|
 | **Empty World** | Open muted terrain, perimeter trees/hedges, initial onboarding prompt, collapsed Toolbox & Inspector rail. |
 | **Editing (Idle)** | Select cursor default; Top bar, Toolbox button, and Inspector rail available; Simulation controller hidden. |
-| **Tool Active** | Active tool chip + one-line instruction banner; pointer/ghost preview on canvas; `Esc` exits tool. |
-| **Object Selected** | Subtle selection outline on building/road; compact contextual menu anchored without covering nearby labels. |
+| **Tool Active** | Active tool chip + one-line instruction banner (including clickable CCW/CW rotate controls during Place/Move); holographic building preview + footprint cell highlight + valid/invalid state on canvas; `Esc` exits tool or cancels move cleanly. |
+| **Object Selected** | Subtle selection outline on building, or continuous per-edge route highlight ribbon + endpoint building highlights + full edge label on road; compact contextual menu anchored without covering nearby labels (includes edge switcher on multi-edge shared tiles). |
 | **Validation / Restriction Feedback** | Non-blocking toast or inline popover explaining *why* an action was rejected (e.g., self-loop, duplicate label, Prim in directed mode). |
 | **Inspector Overlay vs. Pinned** | Overlay (default): 360px drawer floats over right edge without resizing canvas. Pinned: canvas container resizes smoothly so nothing is hidden behind the panel. |
 | **Simulation Configuring** | Bottom controller visible requesting starting vertex / DFS variant before `Play` / `Next Step` activates. |
@@ -166,7 +168,9 @@ When toggling between Undirected and Directed mode while edges already exist:
 |---|---|
 | `B` | Toggle Toolbox |
 | `N` | Place Building tool |
-| `R` | Build Road tool |
+| `R` | Build Road tool *(reserved—never reassign to rotation)* |
+| `Q` | Rotate building 45° counterclockwise (active during Place/Move preview or with a building selected; 90° fallback only if ADR-011 gate falls back) |
+| `E` | Rotate building 45° clockwise (active during Place/Move preview or with a building selected; 90° fallback only if ADR-011 gate falls back) |
 | `V` | Select tool |
 | `X` | Eraser tool |
 | `A` | Open Algorithms section in Toolbox |
