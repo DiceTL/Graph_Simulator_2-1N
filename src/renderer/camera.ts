@@ -259,6 +259,46 @@ export class FixedDioramaCameraController {
     this.orthographicCamera.updateProjectionMatrix();
   }
 
+  /** Temporary calibration view setter for ADR-002/T1.3a evaluation (angled vs top-down & zoom). */
+  public setCalibrationView(opts: {
+    readonly azimuthDeg?: number;
+    readonly elevationDeg?: number;
+    readonly panX?: number;
+    readonly panY?: number;
+    readonly zoom?: number;
+    readonly projection?: CameraProjectionMode;
+    readonly immediate?: boolean;
+  }): void {
+    if (opts.projection !== undefined) {
+      this.projectionMode = opts.projection;
+    }
+    if (opts.azimuthDeg !== undefined) {
+      this.azimuthRad = THREE.MathUtils.degToRad(opts.azimuthDeg);
+    }
+    if (opts.elevationDeg !== undefined) {
+      const minElev = THREE.MathUtils.degToRad(10);
+      const maxElev = THREE.MathUtils.degToRad(85);
+      this.elevationRad = THREE.MathUtils.clamp(
+        THREE.MathUtils.degToRad(opts.elevationDeg),
+        minElev,
+        maxElev,
+      );
+    }
+    const next = clampCameraState(
+      {
+        panX: opts.panX ?? this.targetState.panX,
+        panY: opts.panY ?? this.targetState.panY,
+        zoom: opts.zoom ?? this.targetState.zoom,
+      },
+      this.bounds,
+    );
+    this.targetState = next;
+    if (opts.immediate ?? true) {
+      this.currentState = next;
+    }
+    this.applyStateToCameras(this.currentState);
+  }
+
   /** Return full mathematical camera coordinates and angles for ADR-002 calibration. */
   public getCalibrationSnapshot(): CameraCalibrationSnapshot {
     const horiz = BASE_DISTANCE * Math.cos(this.elevationRad);

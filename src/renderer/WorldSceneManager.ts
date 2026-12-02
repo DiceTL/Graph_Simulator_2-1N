@@ -18,6 +18,10 @@ import {
   createTerrainGrid,
   createTerrainGroup,
 } from './perimeter.ts';
+import {
+  createOrientationPrototypeGroup,
+  type OrientationPrototypeOptions,
+} from './orientationPrototype.ts';
 import { createRoadNetworkGroup, disposeRoadGroup } from './roads.ts';
 
 function disposeObject3D(root: THREE.Object3D): void {
@@ -54,6 +58,8 @@ export class WorldSceneManager {
   private lastPointerX = 0;
   private lastPointerY = 0;
   private animationFrameId: number | null = null;
+  private lastSyncedGraph: GraphData | null = null;
+  private prototypeActive = false;
 
   constructor(container: HTMLElement, options?: WorldSceneOptions) {
     this.container = container;
@@ -283,14 +289,25 @@ export class WorldSceneManager {
     this.render();
   }
 
+  /** Temporary ADR-002/T1.3a calibration view setter (angles, pan, zoom, projection). */
+  public setCalibrationView(opts: {
+    readonly azimuthDeg?: number;
+    readonly elevationDeg?: number;
+    readonly panX?: number;
+    readonly panY?: number;
+    readonly zoom?: number;
+    readonly projection?: CameraProjectionMode;
+  }): void {
+    this.cameraController.setCalibrationView({ ...opts, immediate: true });
+    this.render();
+    this.onCameraChange?.(this.cameraController.getCalibrationSnapshot());
+  }
+
   /** Rebuild dynamic buildings and auto-routed roads from pure GraphData and render once. */
   public syncGraph(graph: GraphData): void {
-    while (this.worldGroup.children.length > 0) {
-      const child = this.worldGroup.children[0];
-      if (!child) break;
-      this.worldGroup.remove(child);
-      disposeObject3D(child);
-    }
+    this.lastSyncedGraph = graph;
+    if (this.prototypeActive) return;
+    this.clearWorldGroup();
 
     const routes = routeAllRoads(graph);
     this.worldGroup.add(
@@ -306,6 +323,37 @@ export class WorldSceneManager {
     }
 
     this.render();
+  }
+
+  /**
+   * Toggle or update the temporary T1.3a eight-orientation visual prototype scene.
+   * Passing `null` exits prototype mode and restores the last synced GraphData.
+   */
+  public setOrientationPrototype(options: OrientationPrototypeOptions | null): void {
+    if (options === null) {
+      this.prototypeActive = false;
+      if (this.lastSyncedGraph) {
+        this.syncGraph(this.lastSyncedGraph);
+      } else {
+        this.clearWorldGroup();
+        this.render();
+      }
+      return;
+    }
+
+    this.prototypeActive = true;
+    this.clearWorldGroup();
+    this.worldGroup.add(createOrientationPrototypeGroup(this.assetRegistry, options));
+    this.render();
+  }
+
+  private clearWorldGroup(): void {
+    while (this.worldGroup.children.length > 0) {
+      const child = this.worldGroup.children[0];
+      if (!child) break;
+      this.worldGroup.remove(child);
+      disposeObject3D(child);
+    }
   }
 
   public render(): void {

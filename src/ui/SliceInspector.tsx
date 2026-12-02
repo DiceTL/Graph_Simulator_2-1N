@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { deriveAdjacencyList, deriveAdjacencyMatrix } from '../core/graph/index.ts';
 import { findNextAvailablePlacementSlot } from '../core/routing/index.ts';
+import { FIXED_CAMERA_RIG, DEFAULT_CAMERA_STATE } from '../renderer/camera.ts';
 import { useGraphStore } from '../state/useGraphStore.ts';
 
 export function SliceInspector() {
@@ -19,6 +20,11 @@ export function SliceInspector() {
   const requestCameraZoomIn = useGraphStore((s) => s.requestCameraZoomIn);
   const requestCameraZoomOut = useGraphStore((s) => s.requestCameraZoomOut);
   const requestCameraReset = useGraphStore((s) => s.requestCameraReset);
+  const requestCameraViewOverride = useGraphStore((s) => s.requestCameraViewOverride);
+  const prototypeActive = useGraphStore((s) => s.prototypeActive);
+  const prototypeOverlays = useGraphStore((s) => s.prototypeOverlays);
+  const setPrototypeActive = useGraphStore((s) => s.setPrototypeActive);
+  const setPrototypeOverlay = useGraphStore((s) => s.setPrototypeOverlay);
   const resetStarterTown = useGraphStore((s) => s.resetStarterTown);
   const [copiedSpecs, setCopiedSpecs] = useState(false);
 
@@ -108,6 +114,115 @@ export function SliceInspector() {
           Reset Town
         </button>
       </div>
+
+      <section aria-label="T1.3a Orientation Prototype">
+        <h2 style={headingStyle}>T1.3a Orientation Prototype (ADR-011)</h2>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            onClick={() => setPrototypeActive(!prototypeActive)}
+            aria-pressed={prototypeActive}
+            style={{
+              ...btnStyle,
+              background: prototypeActive ? 'var(--ui-accent-active)' : '#ffffff',
+              width: '100%',
+            }}
+          >
+            {prototypeActive ? 'Exit T1.3a Prototype' : 'Open T1.3a Prototype (8-Orientation)'}
+          </button>
+        </div>
+
+        {prototypeActive && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', fontSize: 11 }}>
+              {(
+                [
+                  ['showFootprint', 'Footprint'],
+                  ['showCells', 'Cells (13 vs 21)'],
+                  ['showClearance', 'Clearance'],
+                  ['showAabb', 'AABB'],
+                ] as const
+              ).map(([key, label]) => (
+                <label key={key} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                  <input
+                    type="checkbox"
+                    checked={prototypeOverlays[key]}
+                    onChange={(e) => setPrototypeOverlay(key, e.target.checked)}
+                  />
+                  <span>{label}</span>
+                </label>
+              ))}
+            </div>
+
+            <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() =>
+                  requestCameraViewOverride({
+                    azimuthDeg: FIXED_CAMERA_RIG.azimuthDeg,
+                    elevationDeg: FIXED_CAMERA_RIG.elevationDeg,
+                    panX: DEFAULT_CAMERA_STATE.panX,
+                    panY: DEFAULT_CAMERA_STATE.panY,
+                  })
+                }
+                style={btnStyle}
+              >
+                Angled (T1.2)
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  requestCameraViewOverride({
+                    azimuthDeg: 0,
+                    elevationDeg: 85,
+                    panX: 0,
+                    panY: 0,
+                  })
+                }
+                style={btnStyle}
+              >
+                Top-Down (85°)
+              </button>
+              {[0.5, 1.0, 1.8].map((z) => (
+                <button
+                  key={z}
+                  type="button"
+                  onClick={() => requestCameraViewOverride({ zoom: z })}
+                  style={btnStyle}
+                >
+                  {z}×
+                </button>
+              ))}
+            </div>
+
+            <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+              {(
+                [
+                  ['All', 0, 0, 0.55],
+                  ['Timber 45°', -4, -5, 1.6],
+                  ['Bakery 45°', -4, 5, 1.6],
+                  ['Bakery 135°', 4, 5, 1.6],
+                  ['Timber 315°', 12, -5, 1.6],
+                ] as const
+              ).map(([label, px, py, z]) => (
+                <button
+                  key={label}
+                  type="button"
+                  onClick={() => requestCameraViewOverride({ panX: px, panY: py, zoom: z })}
+                  style={{ ...btnStyle, fontSize: 11, padding: '3px 7px' }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <div style={{ fontSize: 10, color: 'var(--ui-text-muted)', lineHeight: 1.4 }}>
+              Key: Teal outline = 3×3 footprint · Teal cells = center-inside (13) · Amber cells =
+              area-only (8) · Indigo = clearance · Slate box = AABB (4.24×4.24)
+            </div>
+          </div>
+        )}
+      </section>
 
       <section aria-label="Camera Controls">
         <h2 style={headingStyle}>Temp Camera Calibration (ADR-002)</h2>

@@ -561,35 +561,43 @@ export function addRecessedDoor(
  * Cream/white pill (`#FAF8F4` fill, `#2D2B28` text & stroke).
  */
 export function createVertexLabelSprite(label: string): THREE.Sprite {
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 128;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    const padX = 28;
-    const padY = 20;
-    const w = canvas.width - padX * 2;
-    const h = canvas.height - padY * 2;
-    const r = 24;
+  let texture: THREE.CanvasTexture | null = null;
+  if (typeof document !== 'undefined') {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      const padX = 28;
+      const padY = 20;
+      const w = canvas.width - padX * 2;
+      const h = canvas.height - padY * 2;
+      const r = 24;
 
-    ctx.fillStyle = '#FAF8F4';
-    ctx.strokeStyle = '#2D2B28';
-    ctx.lineWidth = 6;
-    ctx.beginPath();
-    ctx.roundRect(padX, padY, w, h, r);
-    ctx.fill();
-    ctx.stroke();
+      ctx.fillStyle = '#FAF8F4';
+      ctx.strokeStyle = '#2D2B28';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.roundRect(padX, padY, w, h, r);
+      ctx.fill();
+      ctx.stroke();
 
-    ctx.fillStyle = '#2D2B28';
-    ctx.font = 'bold 56px Inter, system-ui, -apple-system, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(label, canvas.width / 2, canvas.height / 2 + 2);
+      ctx.fillStyle = '#2D2B28';
+      ctx.font = 'bold 56px Inter, system-ui, -apple-system, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, canvas.width / 2, canvas.height / 2 + 2);
+    }
+
+    texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
   }
 
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  const material = new THREE.SpriteMaterial({ map: texture, depthTest: false });
+  const material = new THREE.SpriteMaterial({
+    map: texture,
+    color: texture ? 0xffffff : 0xfaf8f4,
+    depthTest: false,
+  });
   const sprite = new THREE.Sprite(material);
   sprite.name = 'vertex_label_badge';
   sprite.scale.set(1.65, 0.825, 1);

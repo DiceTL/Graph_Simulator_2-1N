@@ -28,18 +28,18 @@ export const Y_CROSSING_OVERLAY = 0.072;
 export const Y_CURB_HEIGHT = 0.085;
 export const Y_OVERPASS_DECK = 0.420;
 
-const MARKING_THICK = 0.006;
-const OVERLAY_THICK = 0.006;
-const OVERPASS_THICK = 0.05;
+export const MARKING_THICK = 0.006;
+export const OVERLAY_THICK = 0.006;
+export const OVERPASS_THICK = 0.05;
 
-const CELL = ROAD_GRID_CELL_SIZE; // 1.0
-const HALF_CELL = CELL / 2; // 0.5
-const CURB_THICK = 0.12;
-const ROAD_WIDTH = CELL - CURB_THICK * 2; // 0.76 — exact tile fit (0.12 + 0.76 + 0.12 = 1.00)
-const HALF_ROAD = ROAD_WIDTH / 2; // 0.38
-const CURB_CENTER_OFFSET = HALF_CELL - CURB_THICK / 2; // 0.44
-const ARM_CENTER_OFFSET = HALF_ROAD + CURB_THICK / 2; // 0.44
-const DASH_WIDTH = 0.075;
+export const CELL = ROAD_GRID_CELL_SIZE; // 1.0
+export const HALF_CELL = CELL / 2; // 0.5
+export const CURB_THICK = 0.12;
+export const ROAD_WIDTH = CELL - CURB_THICK * 2; // 0.76 — exact tile fit (0.12 + 0.76 + 0.12 = 1.00)
+export const HALF_ROAD = ROAD_WIDTH / 2; // 0.38
+export const CURB_CENTER_OFFSET = HALF_CELL - CURB_THICK / 2; // 0.44
+export const ARM_CENTER_OFFSET = HALF_ROAD + CURB_THICK / 2; // 0.44
+export const DASH_WIDTH = 0.075;
 const CURB_SIGN_OFFSET = 0.72;
 const BUILDING_SIGN_BUFFER = 1.0;
 const MIN_SIGN_SEPARATION = 1.5;
@@ -67,7 +67,7 @@ export interface WeightSignPlacement {
   readonly z: number;
 }
 
-interface RoadMaterials {
+export interface RoadMaterials {
   readonly curb: THREE.MeshStandardMaterial;
   readonly asphalt: THREE.MeshStandardMaterial;
   readonly marking: THREE.MeshBasicMaterial;
@@ -144,7 +144,7 @@ function buildCrossingMap(routes: readonly RoutedRoad[]): Map<string, RoadCrossi
   return map;
 }
 
-function makeMaterials(): RoadMaterials {
+export function makeMaterials(): RoadMaterials {
   return {
     curb: new THREE.MeshStandardMaterial({ color: CURB_COLOR, roughness: 0.84, metalness: 0.02 }),
     asphalt: new THREE.MeshStandardMaterial({ color: ASPHALT_COLOR, roughness: 0.9, metalness: 0.02 }),

@@ -11,6 +11,10 @@ export function ViewportCanvas() {
   const cameraFovDeg = useGraphStore((s) => s.cameraFovDeg);
   const cameraCommand = useGraphStore((s) => s.cameraCommand);
   const cameraCommandSeq = useGraphStore((s) => s.cameraCommandSeq);
+  const cameraViewOverride = useGraphStore((s) => s.cameraViewOverride);
+  const cameraViewOverrideSeq = useGraphStore((s) => s.cameraViewOverrideSeq);
+  const prototypeActive = useGraphStore((s) => s.prototypeActive);
+  const prototypeOverlays = useGraphStore((s) => s.prototypeOverlays);
   const setCameraSnapshot = useGraphStore((s) => s.setCameraSnapshot);
 
   useEffect(() => {
@@ -24,7 +28,14 @@ export function ViewportCanvas() {
       onCameraChange: (snapshot) => setCameraSnapshot(snapshot),
     });
     managerRef.current = manager;
-    manager.syncGraph(initialState.graph);
+    if (initialState.cameraViewOverride) {
+      manager.setCalibrationView(initialState.cameraViewOverride);
+    }
+    if (initialState.prototypeActive) {
+      manager.setOrientationPrototype({ overlays: initialState.prototypeOverlays });
+    } else {
+      manager.syncGraph(initialState.graph);
+    }
 
     return () => {
       manager.dispose();
@@ -35,6 +46,16 @@ export function ViewportCanvas() {
   useEffect(() => {
     managerRef.current?.syncGraph(graph);
   }, [graph]);
+
+  useEffect(() => {
+    const manager = managerRef.current;
+    if (!manager) return;
+    if (prototypeActive) {
+      manager.setOrientationPrototype({ overlays: prototypeOverlays });
+    } else {
+      manager.setOrientationPrototype(null);
+    }
+  }, [prototypeActive, prototypeOverlays]);
 
   useEffect(() => {
     managerRef.current?.setGridVisible(showGrid);
@@ -56,6 +77,11 @@ export function ViewportCanvas() {
     else if (cameraCommand === 'zoomOut') manager.zoomOut();
     else if (cameraCommand === 'reset') manager.resetCamera();
   }, [cameraCommand, cameraCommandSeq]);
+
+  useEffect(() => {
+    if (cameraViewOverrideSeq === 0 || !cameraViewOverride) return;
+    managerRef.current?.setCalibrationView(cameraViewOverride);
+  }, [cameraViewOverride, cameraViewOverrideSeq]);
 
   return (
     <div
