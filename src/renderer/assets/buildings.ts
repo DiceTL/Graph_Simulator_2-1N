@@ -3,6 +3,7 @@ import { RENDERER_PALETTE } from '../config.ts';
 import {
   SHARED_BUILDING_FOOTPRINT,
   SHARED_ENTRANCE_ANCHOR,
+  SHARED_ENTRANCE_NORMAL,
   type BuildingBuildResult,
 } from './types.ts';
 import {
@@ -51,6 +52,7 @@ function finalizeBuilding(
     roofTopY,
     footprint: SHARED_BUILDING_FOOTPRINT,
     entranceAnchor: SHARED_ENTRANCE_ANCHOR,
+    entranceNormal: SHARED_ENTRANCE_NORMAL,
   };
 }
 

@@ -13,6 +13,7 @@ export function SliceInspector() {
   const addBuilding = useGraphStore((s) => s.addBuilding);
   const connectBuildings = useGraphStore((s) => s.connectBuildings);
   const toggleGrid = useGraphStore((s) => s.toggleGrid);
+  const toggleDirected = useGraphStore((s) => s.toggleDirected);
   const setCameraProjection = useGraphStore((s) => s.setCameraProjection);
   const setCameraFovDeg = useGraphStore((s) => s.setCameraFovDeg);
   const requestCameraZoomIn = useGraphStore((s) => s.requestCameraZoomIn);
@@ -91,6 +92,17 @@ export function SliceInspector() {
         </button>
         <button type="button" onClick={toggleGrid} style={btnStyle} aria-pressed={showGrid}>
           Grid: {showGrid ? 'On' : 'Off'}
+        </button>
+        <button
+          type="button"
+          onClick={toggleDirected}
+          style={{
+            ...btnStyle,
+            background: graph.settings.directed ? 'var(--ui-accent-active)' : '#ffffff',
+          }}
+          aria-pressed={graph.settings.directed}
+        >
+          Directed: {graph.settings.directed ? 'On' : 'Off'}
         </button>
         <button type="button" onClick={resetStarterTown} style={btnStyle}>
           Reset Town

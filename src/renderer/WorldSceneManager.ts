@@ -18,23 +18,10 @@ import {
   createTerrainGrid,
   createTerrainGroup,
 } from './perimeter.ts';
-import { createRoadGroup } from './roads.ts';
+import { createRoadNetworkGroup, disposeRoadGroup } from './roads.ts';
 
 function disposeObject3D(root: THREE.Object3D): void {
-  root.traverse((obj) => {
-    if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) {
-      obj.geometry.dispose();
-      const materials = Array.isArray(obj.material) ? obj.material : [obj.material];
-      for (const mat of materials) {
-        if (!mat.userData?.shared) {
-          mat.dispose();
-        }
-      }
-    } else if (obj instanceof THREE.Sprite) {
-      obj.material.map?.dispose();
-      obj.material.dispose();
-    }
-  });
+  disposeRoadGroup(root);
 }
 
 export interface WorldSceneOptions {
@@ -306,9 +293,13 @@ export class WorldSceneManager {
     }
 
     const routes = routeAllRoads(graph);
-    for (const road of routes) {
-      this.worldGroup.add(createRoadGroup(road));
-    }
+    this.worldGroup.add(
+      createRoadNetworkGroup(routes, {
+        directed: graph.settings.directed,
+        weighted: graph.settings.weighted,
+        vertices: graph.vertices,
+      }),
+    );
 
     for (const vertex of graph.vertices) {
       this.worldGroup.add(createBuildingGroup(vertex, this.assetRegistry));

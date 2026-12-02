@@ -10,6 +10,11 @@ import {
   type Point2D,
 } from '../core/graph/index.ts';
 import {
+  BUILDING_HALF_FOOTPRINT,
+  collectOccupiedRoadCells,
+  findNextAvailablePlacementSlotForGraph,
+} from '../core/routing/index.ts';
+import {
   DEFAULT_CAMERA_STATE,
   FIXED_CAMERA_RIG,
   type CameraCalibrationSnapshot,
@@ -21,15 +26,15 @@ import {
  * arranged cleanly on the central buildable plot (matching `warm-town-reference.webp`).
  */
 export function createStarterGraph(): GraphData {
-  let graph = createEmptyGraph({ directed: false, weighted: false, neighborOrder: 'creation' });
+  let graph = createEmptyGraph({ directed: false, weighted: true, neighborOrder: 'creation' });
 
   const starterNodes: readonly { position: Point2D; style: (typeof STARTER_BUILDING_STYLE_IDS)[number] }[] = [
-    { position: { x: -10.5, y: -6.5 }, style: 'cottage_terracotta' }, // A
-    { position: { x: 0, y: -7.0 }, style: 'timber_house' }, // B
-    { position: { x: -10.8, y: 5.5 }, style: 'stepped_townhouse' }, // C
-    { position: { x: 0, y: 6.0 }, style: 'bakery_shop' }, // D
-    { position: { x: 10.8, y: -6.5 }, style: 'brick_apartment' }, // E
-    { position: { x: 10.8, y: 5.5 }, style: 'clock_hall' }, // F
+    { position: { x: -10, y: -6 }, style: 'cottage_terracotta' }, // A
+    { position: { x: 0, y: -7 }, style: 'timber_house' }, // B
+    { position: { x: -10, y: 5 }, style: 'stepped_townhouse' }, // C
+    { position: { x: 0, y: 6 }, style: 'bakery_shop' }, // D
+    { position: { x: 10, y: -6 }, style: 'brick_apartment' }, // E
+    { position: { x: 10, y: 5 }, style: 'clock_hall' }, // F
   ];
 
   const ids: string[] = [];
@@ -41,19 +46,19 @@ export function createStarterGraph(): GraphData {
     }
   }
 
-  const starterEdges: readonly [number, number][] = [
-    [0, 1], // A - B
-    [0, 3], // A - D
-    [1, 4], // B - E
-    [2, 3], // C - D
-    [3, 5], // D - F
+  const starterEdges: readonly [number, number, number][] = [
+    [0, 1, 4], // A - B
+    [0, 3, 7], // A - D
+    [1, 4, 3], // B - E
+    [2, 3, 5], // C - D
+    [3, 5, 6], // D - F
   ];
 
-  for (const [sIdx, tIdx] of starterEdges) {
+  for (const [sIdx, tIdx, weight] of starterEdges) {
     const sourceId = ids[sIdx];
     const targetId = ids[tIdx];
     if (!sourceId || !targetId) continue;
-    const edgeRes = addEdge(graph, { sourceId, targetId, weight: 1 });
+    const edgeRes = addEdge(graph, { sourceId, targetId, weight });
     if (edgeRes.ok) graph = edgeRes.graph;
   }
 
@@ -74,6 +79,7 @@ interface GraphStoreState {
   connectBuildings: (sourceId: string, targetId: string, weight?: number) => void;
   removeBuilding: (vertexId: string) => void;
   toggleGrid: () => void;
+  toggleDirected: () => void;
   setShowGrid: (visible: boolean) => void;
   setCameraProjection: (mode: CameraProjectionMode) => void;
   setCameraFovDeg: (fovDeg: number) => void;
@@ -122,7 +128,21 @@ export const useGraphStore = create<GraphStoreState>((set) => ({
       const style =
         buildingStyleId ??
         pickNextBuildingStyleId(state.lastAssignedStyleId, STARTER_BUILDING_STYLE_IDS);
-      const res = addVertex(state.graph, { position, buildingStyleId: style });
+
+      // Prevent spawning a new building on top of an already-routed road tile.
+      const occupiedRoadCells = collectOccupiedRoadCells(state.graph);
+      const roadClearance = BUILDING_HALF_FOOTPRINT + 0.75;
+      const overlapsRoad = occupiedRoadCells.some(
+        (cell) =>
+          Math.abs(cell.gx - position.x) < roadClearance &&
+          Math.abs(cell.gz - position.y) < roadClearance,
+      );
+      const resolvedPosition =
+        overlapsRoad
+          ? (findNextAvailablePlacementSlotForGraph(state.graph) ?? position)
+          : position;
+
+      const res = addVertex(state.graph, { position: resolvedPosition, buildingStyleId: style });
       if (!res.ok) return { lastError: res.message };
       return {
         graph: res.graph,
@@ -146,6 +166,18 @@ export const useGraphStore = create<GraphStoreState>((set) => ({
     }),
 
   toggleGrid: () => set((state) => ({ showGrid: !state.showGrid })),
+
+  toggleDirected: () =>
+    set((state) => ({
+      graph: {
+        ...state.graph,
+        settings: {
+          ...state.graph.settings,
+          directed: !state.graph.settings.directed,
+        },
+      },
+      lastError: null,
+    })),
 
   setShowGrid: (visible) => set({ showGrid: visible }),
 

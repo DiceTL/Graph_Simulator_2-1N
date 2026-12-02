@@ -46,11 +46,11 @@
   - **Verify:** Manual visual comparison against `warm-town-reference.webp` (rooftops & facades both clear; labels readable); record final decision in ADR-002 and update `docs/system-design.md`.
   - **Outcome:** _In Progress (2026-12-02) — Implemented `FixedDioramaCameraController` with provisional default (`perspective`, `azimuth=14.4°`, `elevation=48.8°`, `fov=30°`, `zoom=0.65`, `offset=(5.11, 23.43, 19.87)`, `target=(1.36, 0.28)`), clamped pan, smooth damped zoom `[0.45, 2.4]`, `Reset Camera`, and temporary calibration orbit/readout kept active until more features land. **Decision deadline:** review after `T2.4` (NPC + overlays), hard lock & rollback of temporary orbit before `T4.2` (Polish & E2E). `npm run typecheck`, `npm run lint`, `npm test` (30/30), and `npm run build` passed._
 
-- [ ] **T1.3 — Deterministic Road Routing & Non-Connecting Crossing Handler (ADR-005)**
+- [x] **T1.3 — Deterministic Road Routing & Non-Connecting Crossing Handler (ADR-005)**
   - **Load:** `docs/system-design.md`, `docs/design-system.md`, `docs/decisions.md` (ADR-005)
   - **Deliverables:** Deterministic 2D obstacle-avoiding road router in `src/core/routing/` with building entrance snapping, dynamic re-route on building drag, directional arrows & dual-lane reciprocal edges in directed mode, midpoint weight signposts (`1`–`99`), and detour or raised overpass resolution for non-connecting crossings.
   - **Verify:** `npm test` (deterministic route & crossing detection unit tests) + visual check on a 6–8 building town verifying zero dangling endpoints and zero misleading flat 4-way fake junctions.
-  - **Outcome:** _Pending_
+  - **Outcome:** _Done (2026-12-02) — Implemented `src/core/routing/roadRouter.ts` with canonical `+Z` front-port `portCell -> apronCell` A* routing, crossing detection, and road-aware placement slots; upgraded `src/renderer/roads.ts` with disjoint raised-curb voxel road tiles, aligned corner/junction markings, directional chevrons, and `SRGBColorSpace` + `NearestFilter` 3D edge-weight signposts with full GPU disposal; enabled weighted starter preset and road-safe `addBuilding` in `src/state/useGraphStore.ts`. `npx tsc --noEmit`, `npx vitest run` (48/48 across 7 files), `npm run build`, and `npm run lint` passed._
 
 - [ ] **T1.4 — Desktop HUD Shell, Full Build Toolbox, Contextual Menus & Undo/Redo**
   - **Load:** `docs/ux-design.md`, `docs/design-system.md`, `docs/spec.md`

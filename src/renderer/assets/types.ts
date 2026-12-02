@@ -29,11 +29,19 @@ export const SHARED_ENTRANCE_ANCHOR: LocalAnchor3D = {
   z: BUILDING_HALF_FOOTPRINT,
 } as const;
 
+/** Exact shared outward front-face normal (+Z) for perpendicular road entry/exit. */
+export const SHARED_ENTRANCE_NORMAL: LocalAnchor3D = {
+  x: 0,
+  y: 0,
+  z: 1,
+} as const;
+
 export interface BuildingBuildResult {
   readonly group: THREE.Group;
   readonly roofTopY: number;
   readonly footprint: BuildingFootprint;
   readonly entranceAnchor: LocalAnchor3D;
+  readonly entranceNormal?: LocalAnchor3D;
 }
 
 export type BuildingBuilder = () => BuildingBuildResult;

@@ -1,4 +1,4 @@
-import { getCanonicalEdges, type Edge, type GraphData, type Point2D, type Vertex } from '../graph/index.ts';
+import type { Point2D, Vertex } from '../graph/index.ts';
 
 /** Shared half-width of the square voxel building footprint in logical ground units (3.0 x 3.0). */
 export const BUILDING_HALF_FOOTPRINT = 1.5;
@@ -67,6 +67,7 @@ export function computePlacementCapacity(
 
 /**
  * Find the next available non-overlapping placement coordinate inside the logical buildable area.
+ * Checks against both existing building footprints and (when provided) currently occupied road cells.
  * Returns `null` when no grid slot satisfies the requested clearance.
  */
 export function findNextAvailablePlacementSlot(
@@ -74,6 +75,7 @@ export function findNextAvailablePlacementSlot(
   area: BuildableAreaDimensions = DEFAULT_BUILDABLE_AREA,
   halfFootprint = BUILDING_HALF_FOOTPRINT,
   clearance = DEFAULT_BUILDING_CLEARANCE,
+  occupiedRoadCells: readonly { readonly gx: number; readonly gz: number }[] = [],
 ): Point2D | null {
   const bounds = getBuildablePlacementBounds(area, halfFootprint);
   const pitch = halfFootprint * 2 + clearance;
@@ -82,6 +84,7 @@ export function findNextAvailablePlacementSlot(
   const startX = -((cols - 1) * pitch) / 2;
   const startY = -((rows - 1) * pitch) / 2;
   const minDist = halfFootprint * 2 + clearance * 0.75;
+  const roadClearance = halfFootprint + 0.75;
 
   // Prefer central slots first so newly added buildings feel naturally integrated into the town.
   const candidates: Point2D[] = [];
@@ -96,21 +99,21 @@ export function findNextAvailablePlacementSlot(
   candidates.sort((a, b) => Math.hypot(a.x, a.y) - Math.hypot(b.x, b.y) || a.y - b.y || a.x - b.x);
 
   for (const cand of candidates) {
-    const blocked = existingVertices.some(
+    const blockedByBuilding = existingVertices.some(
       (v) => Math.abs(v.position.x - cand.x) < minDist && Math.abs(v.position.y - cand.y) < minDist,
     );
-    if (!blocked) {
+    if (blockedByBuilding) continue;
+
+    const blockedByRoad = occupiedRoadCells.some(
+      (cell) =>
+        Math.abs(cell.gx - cand.x) < roadClearance &&
+        Math.abs(cell.gz - cand.y) < roadClearance,
+    );
+    if (!blockedByRoad) {
       return cand;
     }
   }
   return null;
-}
-
-export interface RoutedRoad {
-  readonly edgeId: string;
-  readonly sourceId: string;
-  readonly targetId: string;
-  readonly points: readonly Point2D[];
 }
 
 /**
@@ -155,23 +158,3 @@ export function routeEdgeBetweenVertices(
   return [start, { x: start.x, y: midY }, { x: end.x, y: midY }, end];
 }
 
-/** Compute deterministic 2D road polylines for all edges in a graph. */
-export function routeAllRoads(graph: GraphData, halfFootprint = BUILDING_HALF_FOOTPRINT): readonly RoutedRoad[] {
-  const vertexById = new Map(graph.vertices.map((v) => [v.id, v]));
-  const edges: readonly Edge[] = getCanonicalEdges(graph);
-  const routes: RoutedRoad[] = [];
-
-  for (const edge of edges) {
-    const source = vertexById.get(edge.sourceId);
-    const target = vertexById.get(edge.targetId);
-    if (!source || !target) continue;
-    routes.push({
-      edgeId: edge.id,
-      sourceId: edge.sourceId,
-      targetId: edge.targetId,
-      points: routeEdgeBetweenVertices(source, target, halfFootprint),
-    });
-  }
-
-  return routes;
-}
