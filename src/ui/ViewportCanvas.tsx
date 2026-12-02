@@ -15,7 +15,15 @@ export function ViewportCanvas() {
   const cameraViewOverrideSeq = useGraphStore((s) => s.cameraViewOverrideSeq);
   const prototypeActive = useGraphStore((s) => s.prototypeActive);
   const prototypeOverlays = useGraphStore((s) => s.prototypeOverlays);
+  const selectedVertexId = useGraphStore((s) => s.selectedVertexId);
+  const selectedEdgeId = useGraphStore((s) => s.selectedEdgeId);
+  const hoveredEdgeId = useGraphStore((s) => s.hoveredEdgeId);
+  const hoveredTileEdgeIds = useGraphStore((s) => s.hoveredTileEdgeIds);
   const setCameraSnapshot = useGraphStore((s) => s.setCameraSnapshot);
+  const selectVertex = useGraphStore((s) => s.selectVertex);
+  const selectEdge = useGraphStore((s) => s.selectEdge);
+  const setHoveredEdge = useGraphStore((s) => s.setHoveredEdge);
+  const clearSelection = useGraphStore((s) => s.clearSelection);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -26,6 +34,10 @@ export function ViewportCanvas() {
       showGrid: initialState.showGrid,
       projectionMode: initialState.cameraProjection,
       onCameraChange: (snapshot) => setCameraSnapshot(snapshot),
+      onSelectVertex: (vertexId) => selectVertex(vertexId),
+      onSelectEdge: (edgeId, coLocated) => selectEdge(edgeId, coLocated),
+      onHoverEdge: (edgeId, coLocated) => setHoveredEdge(edgeId, coLocated),
+      onClearSelection: () => clearSelection(),
     });
     managerRef.current = manager;
     if (initialState.cameraViewOverride) {
@@ -41,11 +53,20 @@ export function ViewportCanvas() {
       manager.dispose();
       managerRef.current = null;
     };
-  }, [setCameraSnapshot]);
+  }, [setCameraSnapshot, selectVertex, selectEdge, setHoveredEdge, clearSelection]);
 
   useEffect(() => {
     managerRef.current?.syncGraph(graph);
   }, [graph]);
+
+  useEffect(() => {
+    managerRef.current?.setSelectionState({
+      selectedVertexId,
+      selectedEdgeId,
+      hoveredEdgeId,
+      hoveredTileEdgeIds,
+    });
+  }, [selectedVertexId, selectedEdgeId, hoveredEdgeId, hoveredTileEdgeIds]);
 
   useEffect(() => {
     const manager = managerRef.current;

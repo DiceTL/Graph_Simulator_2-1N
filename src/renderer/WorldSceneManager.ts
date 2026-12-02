@@ -1,7 +1,12 @@
 import * as THREE from 'three';
 import type { GraphData } from '../core/graph/index.ts';
 import { computeRoadNetwork } from '../core/routing/index.ts';
-import { AssetRegistry, createBuildingGroup, defaultAssetRegistry } from './buildings.ts';
+import {
+  AssetRegistry,
+  createBuildingGroup,
+  createBuildingHighlightRing,
+  defaultAssetRegistry,
+} from './buildings.ts';
 import {
   FixedDioramaCameraController,
   type CameraCalibrationSnapshot,
@@ -22,10 +27,23 @@ import {
   createOrientationPrototypeGroup,
   type OrientationPrototypeOptions,
 } from './orientationPrototype.ts';
-import { createRoadNetworkGroup, disposeRoadGroup } from './roads.ts';
+import {
+  createRoadNetworkGroup,
+  disposeRoadGroup,
+  resolveRoadPickFromHits,
+  updateRoadHighlights,
+  type RoadNetworkIndex,
+} from './roads.ts';
 
 function disposeObject3D(root: THREE.Object3D): void {
   disposeRoadGroup(root);
+}
+
+export interface WorldSelectionState {
+  readonly selectedVertexId: string | null;
+  readonly selectedEdgeId: string | null;
+  readonly hoveredEdgeId: string | null;
+  readonly hoveredTileEdgeIds?: readonly string[];
 }
 
 export interface WorldSceneOptions {
@@ -34,6 +52,10 @@ export interface WorldSceneOptions {
   readonly showGrid?: boolean;
   readonly projectionMode?: CameraProjectionMode;
   readonly onCameraChange?: (snapshot: CameraCalibrationSnapshot) => void;
+  readonly onSelectVertex?: (vertexId: string | null) => void;
+  readonly onSelectEdge?: (edgeId: string | null, coLocatedEdgeIds: readonly string[]) => void;
+  readonly onHoverEdge?: (edgeId: string | null, coLocatedEdgeIds: readonly string[]) => void;
+  readonly onClearSelection?: () => void;
 }
 
 /**
@@ -50,21 +72,44 @@ export class WorldSceneManager {
   private readonly perimeterGroup: THREE.Group;
   private readonly terrainGrid: THREE.LineSegments;
   private readonly worldGroup: THREE.Group;
+  private readonly buildingHighlightsGroup: THREE.Group;
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly pointerNdc = new THREE.Vector2();
   private readonly resizeObserver: ResizeObserver;
   private readonly onCameraChange?: (snapshot: CameraCalibrationSnapshot) => void;
+  private readonly onSelectVertex?: (vertexId: string | null) => void;
+  private readonly onSelectEdge?: (edgeId: string | null, coLocatedEdgeIds: readonly string[]) => void;
+  private readonly onHoverEdge?: (edgeId: string | null, coLocatedEdgeIds: readonly string[]) => void;
+  private readonly onClearSelection?: () => void;
 
   private activePointerId: number | null = null;
   private activeDragMode: 'pan' | 'orbit' = 'pan';
+  private pointerDownX = 0;
+  private pointerDownY = 0;
+  private pointerMoved = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
   private animationFrameId: number | null = null;
   private lastSyncedGraph: GraphData | null = null;
+  private roadHighlightsGroup: THREE.Group | null = null;
+  private roadNetworkIndex: RoadNetworkIndex | null = null;
+  private readonly buildingHeightsByVertexId = new Map<string, number>();
+  private selectionState: WorldSelectionState = {
+    selectedVertexId: null,
+    selectedEdgeId: null,
+    hoveredEdgeId: null,
+    hoveredTileEdgeIds: [],
+  };
   private prototypeActive = false;
 
   constructor(container: HTMLElement, options?: WorldSceneOptions) {
     this.container = container;
     this.assetRegistry = options?.assetRegistry ?? defaultAssetRegistry;
     this.onCameraChange = options?.onCameraChange;
+    this.onSelectVertex = options?.onSelectVertex;
+    this.onSelectEdge = options?.onSelectEdge;
+    this.onHoverEdge = options?.onHoverEdge;
+    this.onClearSelection = options?.onClearSelection;
     const terrainDims = options?.terrainDimensions ?? DEFAULT_TERRAIN_DIMENSIONS;
 
     this.scene = new THREE.Scene();
@@ -108,6 +153,10 @@ export class WorldSceneManager {
     this.worldGroup = new THREE.Group();
     this.worldGroup.name = 'graph_world_dynamic';
     this.scene.add(this.worldGroup);
+
+    this.buildingHighlightsGroup = new THREE.Group();
+    this.buildingHighlightsGroup.name = 'building_highlights';
+    this.scene.add(this.buildingHighlightsGroup);
 
     this.bindCameraEvents();
 
@@ -179,6 +228,9 @@ export class WorldSceneManager {
     }
 
     this.activePointerId = event.pointerId;
+    this.pointerDownX = event.clientX;
+    this.pointerDownY = event.clientY;
+    this.pointerMoved = false;
     this.lastPointerX = event.clientX;
     this.lastPointerY = event.clientY;
     this.renderer.domElement.setPointerCapture(event.pointerId);
@@ -186,12 +238,21 @@ export class WorldSceneManager {
   };
 
   private readonly handlePointerMove = (event: PointerEvent): void => {
+    if (this.activePointerId === null) {
+      if (!this.prototypeActive) {
+        this.handleHoverRaycast(event.clientX, event.clientY);
+      }
+      return;
+    }
     if (this.activePointerId !== event.pointerId) return;
 
     const dx = event.clientX - this.lastPointerX;
     const dy = event.clientY - this.lastPointerY;
     this.lastPointerX = event.clientX;
     this.lastPointerY = event.clientY;
+    if (Math.hypot(event.clientX - this.pointerDownX, event.clientY - this.pointerDownY) > 4) {
+      this.pointerMoved = true;
+    }
 
     if (this.activeDragMode === 'orbit') {
       this.cameraController.orbitByPixels(dx, dy);
@@ -210,9 +271,61 @@ export class WorldSceneManager {
     if (this.renderer.domElement.hasPointerCapture(event.pointerId)) {
       this.renderer.domElement.releasePointerCapture(event.pointerId);
     }
+    const wasClick = !this.pointerMoved && this.activeDragMode === 'pan' && event.button === 0;
     this.activePointerId = null;
     this.renderer.domElement.style.cursor = 'grab';
+    if (wasClick && !this.prototypeActive) {
+      this.handleClickRaycast(event.clientX, event.clientY);
+    }
   };
+
+  private raycastWorld(clientX: number, clientY: number): THREE.Intersection[] {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return [];
+    this.pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(this.pointerNdc, this.cameraController.activeCamera);
+    return this.raycaster.intersectObjects(this.worldGroup.children, true);
+  }
+
+  private handleHoverRaycast(clientX: number, clientY: number): void {
+    const hits = this.raycastWorld(clientX, clientY);
+    const roadHits = hits.map((h) => ({ userData: h.object.userData, distance: h.distance }));
+    const roadPick = resolveRoadPickFromHits(roadHits, this.selectionState.selectedEdgeId, false);
+    if (roadPick) {
+      this.renderer.domElement.style.cursor = 'pointer';
+      this.onHoverEdge?.(roadPick.edgeId, roadPick.coLocatedEdgeIds);
+      return;
+    }
+    const hitBuilding = hits.some((h) => h.object.userData?.selectableKind === 'building');
+    this.renderer.domElement.style.cursor = hitBuilding ? 'pointer' : 'grab';
+    this.onHoverEdge?.(null, []);
+  }
+
+  private handleClickRaycast(clientX: number, clientY: number): void {
+    const hits = this.raycastWorld(clientX, clientY);
+    const roadHits = hits.map((h) => ({ userData: h.object.userData, distance: h.distance }));
+    const roadPick = resolveRoadPickFromHits(roadHits, this.selectionState.selectedEdgeId, true);
+
+    // Tier 1 & 2 road markers/strips always take priority; otherwise compare building vs tile distance
+    if (roadPick && (roadPick.source === 'signpost' || roadPick.source === 'arrow' || roadPick.source === 'edge_strip')) {
+      this.onSelectEdge?.(roadPick.edgeId, roadPick.coLocatedEdgeIds);
+      return;
+    }
+
+    const buildingHit = hits.find((h) => h.object.userData?.selectableKind === 'building' && h.object.userData?.vertexId);
+    if (buildingHit) {
+      this.onSelectVertex?.(String(buildingHit.object.userData.vertexId));
+      return;
+    }
+
+    if (roadPick) {
+      this.onSelectEdge?.(roadPick.edgeId, roadPick.coLocatedEdgeIds);
+      return;
+    }
+
+    this.onClearSelection?.();
+  }
 
   private readonly handleWheel = (event: WheelEvent): void => {
     event.preventDefault();
@@ -310,20 +423,93 @@ export class WorldSceneManager {
     this.clearWorldGroup();
 
     const network = computeRoadNetwork(graph);
-    this.worldGroup.add(
-      createRoadNetworkGroup(network.routes, {
-        directed: graph.settings.directed,
-        weighted: graph.settings.weighted,
-        vertices: graph.vertices,
-        forecourts: network.forecourts,
-      }),
-    );
+    const roadGroup = createRoadNetworkGroup(network.routes, {
+      directed: graph.settings.directed,
+      weighted: graph.settings.weighted,
+      vertices: graph.vertices,
+      forecourts: network.forecourts,
+    });
+    this.roadHighlightsGroup = (roadGroup.getObjectByName('road_highlights') as THREE.Group | undefined) ?? null;
+    this.roadNetworkIndex = (roadGroup.userData.roadNetworkIndex as RoadNetworkIndex | undefined) ?? null;
+    this.worldGroup.add(roadGroup);
 
     for (const vertex of graph.vertices) {
-      this.worldGroup.add(createBuildingGroup(vertex, this.assetRegistry));
+      const buildingGroup = createBuildingGroup(vertex, this.assetRegistry);
+      const roofTopY = Number(buildingGroup.userData.roofTopY);
+      if (Number.isFinite(roofTopY) && roofTopY > 0) {
+        this.buildingHeightsByVertexId.set(vertex.id, roofTopY);
+      }
+      this.worldGroup.add(buildingGroup);
     }
 
+    this.refreshSelectionHighlights();
     this.render();
+  }
+
+  /**
+   * Update hover/selection route ribbons and endpoint building highlights without rebuilding
+   * `road_pavement`, `road_edge_markers`, or building meshes.
+   */
+  public setSelectionState(state: WorldSelectionState): void {
+    this.selectionState = state;
+    if (this.prototypeActive) return;
+    this.refreshSelectionHighlights();
+    this.render();
+  }
+
+  public getRoadNetworkIndex(): RoadNetworkIndex | null {
+    return this.roadNetworkIndex;
+  }
+
+  private refreshSelectionHighlights(): void {
+    const graph = this.lastSyncedGraph;
+    if (this.roadHighlightsGroup && this.roadNetworkIndex && graph) {
+      updateRoadHighlights(this.roadHighlightsGroup, this.roadNetworkIndex, {
+        selectedEdgeId: this.selectionState.selectedEdgeId,
+        hoveredEdgeId: this.selectionState.hoveredEdgeId,
+        hoveredTileEdgeCount: this.selectionState.hoveredTileEdgeIds?.length ?? 0,
+        vertices: graph.vertices,
+        directed: graph.settings.directed,
+        weighted: graph.settings.weighted,
+      });
+    }
+
+    while (this.buildingHighlightsGroup.children.length > 0) {
+      const child = this.buildingHighlightsGroup.children[0];
+      if (!child) break;
+      this.buildingHighlightsGroup.remove(child);
+      disposeObject3D(child);
+    }
+
+    if (!graph) return;
+    const vertexById = new Map(graph.vertices.map((v) => [v.id, v]));
+    const highlighted = new Map<string, number>();
+
+    if (this.selectionState.hoveredEdgeId && this.roadNetworkIndex) {
+      const hoveredRoad = this.roadNetworkIndex.routesByEdgeId.get(this.selectionState.hoveredEdgeId);
+      if (hoveredRoad) {
+        highlighted.set(hoveredRoad.sourceId, 0xf59e0b);
+        highlighted.set(hoveredRoad.targetId, 0xf59e0b);
+      }
+    }
+    if (this.selectionState.selectedEdgeId && this.roadNetworkIndex) {
+      const selectedRoad = this.roadNetworkIndex.routesByEdgeId.get(this.selectionState.selectedEdgeId);
+      if (selectedRoad) {
+        highlighted.set(selectedRoad.sourceId, 0x06b6d4);
+        highlighted.set(selectedRoad.targetId, 0x06b6d4);
+      }
+    }
+    if (this.selectionState.selectedVertexId) {
+      highlighted.set(this.selectionState.selectedVertexId, 0x06b6d4);
+    }
+
+    for (const [vertexId, colorHex] of highlighted) {
+      const vertex = vertexById.get(vertexId);
+      if (vertex) {
+        const height = this.buildingHeightsByVertexId.get(vertexId);
+        this.buildingHighlightsGroup.add(createBuildingHighlightRing(vertex, colorHex, height));
+      }
+    }
   }
 
   /**
@@ -349,6 +535,9 @@ export class WorldSceneManager {
   }
 
   private clearWorldGroup(): void {
+    this.roadHighlightsGroup = null;
+    this.roadNetworkIndex = null;
+    this.buildingHeightsByVertexId.clear();
     while (this.worldGroup.children.length > 0) {
       const child = this.worldGroup.children[0];
       if (!child) break;

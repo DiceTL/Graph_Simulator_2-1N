@@ -31,20 +31,27 @@ import {
  * < overpass deck (0.420).
  */
 export const Y_ASPHALT_HEIGHT = 0.055;
+export const Y_SURFACE_OVERLAY_GROUND = Y_ASPHALT_HEIGHT + 0.002; // 0.057 — tints asphalt strictly below lane markings (0.062)
 export const Y_MARKING = 0.062;
 export const Y_ARROW = 0.068;
 export const Y_CROSSING_OVERLAY = 0.072;
+export const Y_HIGHLIGHT_GROUND = Y_SURFACE_OVERLAY_GROUND;
 export const Y_CURB_HEIGHT = 0.085;
 export const Y_OVERPASS_DECK = 0.420;
+export const Y_HIGHLIGHT_OVERPASS = Y_OVERPASS_DECK + 0.025 + 0.0015; // 0.4465 — tints deck strictly below overpass markings
 
 export const MARKING_THICK = 0.006;
 export const OVERLAY_THICK = 0.006;
 export const OVERPASS_THICK = 0.05;
+export const SURFACE_OVERLAY_THICK = 0.002;
+export const HIGHLIGHT_RIBBON_THICK = SURFACE_OVERLAY_THICK;
+export const PICK_STRIP_WIDTH = 0.28;
 
 export const CELL = ROAD_GRID_CELL_SIZE; // 1.0
 export const HALF_CELL = CELL / 2; // 0.5
 export const CURB_THICK = 0.12;
 export const ROAD_WIDTH = CELL - CURB_THICK * 2; // 0.76 — exact tile fit (0.12 + 0.76 + 0.12 = 1.00)
+export const HIGHLIGHT_RIBBON_WIDTH = ROAD_WIDTH;
 export const HALF_ROAD = ROAD_WIDTH / 2; // 0.38
 export const CURB_CENTER_OFFSET = HALF_CELL - CURB_THICK / 2; // 0.44
 export const ARM_CENTER_OFFSET = HALF_ROAD + CURB_THICK / 2; // 0.44
@@ -60,18 +67,71 @@ const ARROW_FILL_COLOR = 0xf59e0b;
 const ARROW_OUTLINE_COLOR = 0x451a03;
 const MILEPOST_WOOD_COLOR = 0x451a03;
 const MILEPOST_BASE_COLOR = 0x5c3415;
+const HIGHLIGHT_SELECT_COLOR = 0x06b6d4;
+const HIGHLIGHT_HOVER_COLOR = 0xf59e0b;
+
+/** Tunable multi-factor heuristics for ambiguity-aware resting road labels (ADR-012). */
+export const EDGE_LABEL_AMBIGUITY_CONFIG = {
+  maxSharedInteriorRatio: 0.4,
+  minClearExclusiveRun: 2,
+} as const;
+
+export type EdgeLabelAmbiguityReason =
+  | 'unambiguous'
+  | 'always_full'
+  | 'fallback_route'
+  | 'reciprocal_pair'
+  | 'shared_ratio'
+  | 'short_exclusive_run';
+
+export interface TileEdgeRecord {
+  readonly edgeId: string;
+  readonly sourceId: string;
+  readonly targetId: string;
+  readonly entryDir: number | null;
+  readonly exitDir: number | null;
+  readonly laneOffset: number;
+  readonly elevationLayer: 'ground' | 'overpass';
+}
+
+/** Read-only derived renderer index preserving edge identity over shared pavement (ADR-012). */
+export interface RoadNetworkIndex {
+  readonly tileToEdges: ReadonlyMap<string, readonly TileEdgeRecord[]>;
+  readonly crossings: ReadonlyMap<string, CellCrossingInfo>;
+  readonly routesByEdgeId: ReadonlyMap<string, RoutedRoad>;
+  readonly overpassPlan: OverpassLayoutPlan;
+}
+
+export type SelectableRoadKind =
+  | 'signpost'
+  | 'arrow'
+  | 'edge_strip'
+  | 'overpass_deck'
+  | 'tile';
+
+export interface SelectableRoadUserData {
+  readonly selectableKind: SelectableRoadKind;
+  readonly edgeId?: string;
+  readonly cellKey?: string;
+  readonly edgeIds?: readonly string[];
+  readonly elevationLayer?: 'ground' | 'overpass';
+}
 
 export interface RoadRenderOptions {
   readonly directed: boolean;
   readonly weighted: boolean;
   readonly vertices?: readonly Vertex[];
   readonly forecourts?: readonly BuildingForecourt[];
+  readonly alwaysShowFullEdgeLabels?: boolean;
 }
 
 export interface WeightSignPlacement {
   readonly edgeId: string;
   readonly label: string;
+  readonly isFullLabel: boolean;
   readonly isSharedFallback: boolean;
+  readonly ambiguityReason: EdgeLabelAmbiguityReason;
+  readonly plaqueWidth: number;
   readonly anchorCell: GridCell | null;
   readonly x: number;
   readonly z: number;
@@ -436,6 +496,10 @@ function renderTile(
       deckTrim,
     );
     deckMesh.userData = {
+      selectableKind: 'overpass_deck',
+      cellKey: crossing.cellKey,
+      edgeIds: crossing.upperEdgeIds,
+      elevationLayer: 'overpass',
       crossing: {
         cellKey: crossing.cellKey,
         upperAxis: crossing.upperAxis,
@@ -664,14 +728,18 @@ function addChevronAtPoint(
   arrowGroup.name = `edge_direction_arrow_${edgeId}`;
   arrowGroup.position.set(mx, 0, mz);
   arrowGroup.rotation.y = angle;
+  const arrowData: SelectableRoadUserData = { selectableKind: 'arrow', edgeId };
+  arrowGroup.userData = arrowData;
 
   // Dark outline strictly above white dashes (0.065) and strictly below amber fill (Y_ARROW)
   const outline = new THREE.Mesh(createChevronGeometry(1.18), mats.arrowOutline);
   outline.position.y = y - 0.001;
+  outline.userData = arrowData;
   arrowGroup.add(outline);
 
   const fill = new THREE.Mesh(createChevronGeometry(1.0), mats.arrowFill);
   fill.position.y = y;
+  fill.userData = arrowData;
   arrowGroup.add(fill);
 
   group.add(arrowGroup);
@@ -888,28 +956,160 @@ function cellTangent(cells: readonly GridCell[], idx: number): { tx: number; tz:
 }
 
 /**
+ * Canonical road label formatter (ADR-012 / docs/spec.md §4.1):
+ * - Undirected weighted: `A – B | 5`
+ * - Directed weighted: `A → B | 5`
+ * - Undirected unweighted: `A – B`
+ * - Directed unweighted: `A → B`
+ * - Compact resting weight: `5` (only when `compact: true` and `weighted: true`)
+ * Never emits `A ↔ B`.
+ */
+export function formatEdgeLabel(
+  sourceLabel: string,
+  targetLabel: string,
+  weight: number,
+  options: { readonly directed: boolean; readonly weighted: boolean; readonly compact?: boolean },
+): string {
+  const weightStr = formatEdgeWeight(weight);
+  if (options.compact && options.weighted) {
+    return weightStr;
+  }
+  const connector = options.directed ? '\u2192' : '\u2013';
+  const endpoints = `${sourceLabel} ${connector} ${targetLabel}`;
+  return options.weighted ? `${endpoints} | ${weightStr}` : endpoints;
+}
+
+/** Estimate world-space plaque width matching `renderSignpost` sprite aspect ratio. */
+export function estimateSignPlaqueWidth(label: string): number {
+  const isLong = label.length > 3;
+  const scaleY = 0.62;
+  const aspect = Math.max(104, label.length * (isLong ? 22 : 34) + 44) / 80;
+  return scaleY * aspect;
+}
+
+export interface EdgeLabelAmbiguityResult {
+  readonly useFullLabel: boolean;
+  readonly reason: EdgeLabelAmbiguityReason;
+  readonly sharedInteriorRatio: number;
+  readonly longestClearExclusiveRun: number;
+}
+
+/**
+ * Multi-factor ambiguity classifier deciding whether a resting weighted signpost
+ * may use compact numeric notation (`5`) or must show full canonical notation (`A – B | 5` / `A → B | 5`).
+ */
+export function classifyEdgeLabelAmbiguity(
+  road: RoutedRoad,
+  allRoutes: readonly RoutedRoad[],
+  tileEdgeCounts: ReadonlyMap<string, number>,
+  portAndJunctionKeys: ReadonlySet<string>,
+  alwaysShowFullEdgeLabels = false,
+): EdgeLabelAmbiguityResult {
+  if (alwaysShowFullEdgeLabels) {
+    return { useFullLabel: true, reason: 'always_full', sharedInteriorRatio: 0, longestClearExclusiveRun: 0 };
+  }
+  if (road.isFallback || road.gridCells.length === 0) {
+    return { useFullLabel: true, reason: 'fallback_route', sharedInteriorRatio: 1, longestClearExclusiveRun: 0 };
+  }
+  if (
+    road.directed &&
+    allRoutes.some(
+      (other) =>
+        other.edgeId !== road.edgeId &&
+        other.directed &&
+        other.sourceId === road.targetId &&
+        other.targetId === road.sourceId,
+    )
+  ) {
+    return { useFullLabel: true, reason: 'reciprocal_pair', sharedInteriorRatio: 1, longestClearExclusiveRun: 0 };
+  }
+
+  const cells = road.gridCells;
+  const interiorStart = cells.length > 2 ? 1 : 0;
+  const interiorEnd = cells.length > 2 ? cells.length - 1 : cells.length;
+  let interiorCount = 0;
+  let sharedInteriorCount = 0;
+  const exclusiveClear: number[] = [];
+
+  for (let i = 0; i < cells.length; i++) {
+    const c = cells[i]!;
+    const k = cellKey(c.gx, c.gz);
+    const count = tileEdgeCounts.get(k) ?? 0;
+    if (i >= interiorStart && i < interiorEnd) {
+      interiorCount++;
+      if (count > 1) sharedInteriorCount++;
+    }
+    if (count === 1 && !portAndJunctionKeys.has(k)) {
+      exclusiveClear.push(i);
+    }
+  }
+
+  const sharedInteriorRatio = interiorCount > 0 ? sharedInteriorCount / interiorCount : 0;
+  const longestClearExclusiveRun = longestContiguousRun(exclusiveClear).length;
+
+  if (sharedInteriorRatio > EDGE_LABEL_AMBIGUITY_CONFIG.maxSharedInteriorRatio) {
+    return {
+      useFullLabel: true,
+      reason: 'shared_ratio',
+      sharedInteriorRatio,
+      longestClearExclusiveRun,
+    };
+  }
+  if (longestClearExclusiveRun < EDGE_LABEL_AMBIGUITY_CONFIG.minClearExclusiveRun) {
+    return {
+      useFullLabel: true,
+      reason: 'short_exclusive_run',
+      sharedInteriorRatio,
+      longestClearExclusiveRun,
+    };
+  }
+
+  return {
+    useFullLabel: false,
+    reason: 'unambiguous',
+    sharedInteriorRatio,
+    longestClearExclusiveRun,
+  };
+}
+
+/**
  * Pure deterministic weight-sign placement planner across all routed roads.
- * Prioritizes exclusive tiles away from junctions/ports, falls back to `U–V: W` only
- * when an edge has zero exclusive tiles, flips curbs away from building footprints + roof buffers,
- * and nudges signs apart if two land within 1.5 tiles.
+ * Uses multi-factor ambiguity-aware canonical labels, prioritizes exclusive tiles away from
+ * junctions/ports, flips curbs away from building footprints + roof buffers, and enforces
+ * width-aware separation so wide plaques never overlap.
  */
 export function computeWeightSignPlacements(
   routes: readonly RoutedRoad[],
   vertices: readonly Vertex[],
+  options?: { readonly alwaysShowFullEdgeLabels?: boolean },
 ): WeightSignPlacement[] {
   const tileConns = buildTileConnections(routes);
   const crossingMap = buildCrossingMap(routes);
   const tileEdgeCounts = buildTileEdgeCounts(routes);
   const portAndJunctionKeys = buildPortAndJunctionKeys(routes, tileConns, crossingMap);
   const vertexLabelById = new Map(vertices.map((v) => [v.id, v.label]));
-  const placed: Array<{ x: number; z: number }> = [];
+  const placed: Array<{ x: number; z: number; width: number }> = [];
   const results: WeightSignPlacement[] = [];
+  const alwaysFull = options?.alwaysShowFullEdgeLabels ?? false;
 
   for (const road of routes) {
-    const weightStr = formatEdgeWeight(road.weight);
     const srcLabel = vertexLabelById.get(road.sourceId) ?? road.sourceId;
     const dstLabel = vertexLabelById.get(road.targetId) ?? road.targetId;
     const cells = road.gridCells;
+
+    const ambiguity = classifyEdgeLabelAmbiguity(
+      road,
+      routes,
+      tileEdgeCounts,
+      portAndJunctionKeys,
+      alwaysFull,
+    );
+    const label = formatEdgeLabel(srcLabel, dstLabel, road.weight, {
+      directed: road.directed,
+      weighted: true,
+      compact: !ambiguity.useFullLabel,
+    });
+    const plaqueWidth = estimateSignPlaqueWidth(label);
 
     if (road.isFallback || cells.length === 0) {
       let ax = 0;
@@ -939,11 +1139,14 @@ export function computeWeightSignPlacements(
         sx = ax - px * pref * dist;
         sz = az - pz * pref * dist;
       }
-      placed.push({ x: sx, z: sz });
+      placed.push({ x: sx, z: sz, width: plaqueWidth });
       results.push({
         edgeId: road.edgeId,
-        label: weightStr,
-        isSharedFallback: false,
+        label,
+        isFullLabel: ambiguity.useFullLabel,
+        isSharedFallback: ambiguity.useFullLabel,
+        ambiguityReason: ambiguity.reason,
+        plaqueWidth,
         anchorCell: null,
         x: sx,
         z: sz,
@@ -968,11 +1171,8 @@ export function computeWeightSignPlacements(
       }
     }
 
-    const isSharedFallback = exclusiveAll.length === 0;
-    const label = isSharedFallback ? `${srcLabel}\u2013${dstLabel}: ${weightStr}` : weightStr;
-
     let primaryIndices: number[];
-    if (!isSharedFallback) {
+    if (exclusiveAll.length > 0) {
       const tier =
         exclusiveNonAdjacent.length > 0
           ? exclusiveNonAdjacent
@@ -1023,7 +1223,10 @@ export function computeWeightSignPlacements(
         const sx = wx + px * side * dist;
         const sz = wz + pz * side * dist;
         const buildingClear = vertices.length === 0 || !isNearBuilding(sx, sz, vertices);
-        const signClear = placed.every((p) => Math.hypot(sx - p.x, sz - p.z) >= MIN_SIGN_SEPARATION);
+        const signClear = placed.every((p) => {
+          const minSep = Math.max(MIN_SIGN_SEPARATION, (plaqueWidth + p.width) / 2 + 0.35);
+          return Math.hypot(sx - p.x, sz - p.z) >= minSep;
+        });
         const grassClear = !tileConns.has(cellKey(Math.round(sx / CELL), Math.round(sz / CELL)));
         const cand: Candidate = { cell, x: sx, z: sz, buildingClear, signClear, grassClear };
 
@@ -1037,11 +1240,14 @@ export function computeWeightSignPlacements(
     }
 
     const chosen = best!;
-    placed.push({ x: chosen.x, z: chosen.z });
+    placed.push({ x: chosen.x, z: chosen.z, width: plaqueWidth });
     results.push({
       edgeId: road.edgeId,
       label,
-      isSharedFallback,
+      isFullLabel: ambiguity.useFullLabel,
+      isSharedFallback: ambiguity.useFullLabel,
+      ambiguityReason: ambiguity.reason,
+      plaqueWidth,
       anchorCell: chosen.cell,
       x: chosen.x,
       z: chosen.z,
@@ -1100,16 +1306,26 @@ function createWeightSpriteTexture(label: string): THREE.CanvasTexture | null {
 }
 
 function renderSignpost(group: THREE.Group, placement: WeightSignPlacement): void {
-  const { edgeId, label, isSharedFallback, anchorCell, x: sx, z: sz } = placement;
-
-  const signGroup = new THREE.Group();
-  signGroup.name = `edge_weight_signpost_${edgeId}`;
-  signGroup.userData = {
+  const { edgeId, label, isFullLabel, isSharedFallback, anchorCell, x: sx, z: sz } = placement;
+  const signData: SelectableRoadUserData & {
+    label: string;
+    isFullLabel: boolean;
+    isSharedFallback: boolean;
+    anchorCell: GridCell | null;
+    curbPosition: { x: number; z: number };
+  } = {
+    selectableKind: 'signpost',
+    edgeId,
     label,
+    isFullLabel,
     isSharedFallback,
     anchorCell,
     curbPosition: { x: sx, z: sz },
   };
+
+  const signGroup = new THREE.Group();
+  signGroup.name = `edge_weight_signpost_${edgeId}`;
+  signGroup.userData = signData;
   group.add(signGroup);
 
   const postMat = new THREE.MeshStandardMaterial({
@@ -1121,6 +1337,7 @@ function renderSignpost(group: THREE.Group, placement: WeightSignPlacement): voi
   post.name = `edge_weight_post_${edgeId}`;
   post.position.set(sx, 0.39, sz);
   post.castShadow = true;
+  post.userData = signData;
   signGroup.add(post);
 
   const baseMat = new THREE.MeshStandardMaterial({
@@ -1132,6 +1349,7 @@ function renderSignpost(group: THREE.Group, placement: WeightSignPlacement): voi
   base.name = `edge_weight_base_${edgeId}`;
   base.position.set(sx, 0.04, sz);
   base.receiveShadow = true;
+  base.userData = signData;
   signGroup.add(base);
 
   const tex = createWeightSpriteTexture(label);
@@ -1144,10 +1362,10 @@ function renderSignpost(group: THREE.Group, placement: WeightSignPlacement): voi
   const sprite = new THREE.Sprite(spriteMat);
   sprite.name = `edge_weight_sprite_${edgeId}`;
   sprite.position.set(sx, 1.02, sz);
-  const isLong = label.length > 3;
+  sprite.userData = signData;
   const scaleY = 0.62;
-  const aspect = Math.max(104, label.length * (isLong ? 22 : 34) + 44) / 80;
-  sprite.scale.set(scaleY * aspect, scaleY, 1);
+  const width = estimateSignPlaqueWidth(label);
+  sprite.scale.set(width, scaleY, 1);
   signGroup.add(sprite);
 }
 
@@ -1427,12 +1645,665 @@ export function disposeRoadGroup(root: THREE.Object3D): void {
   });
 }
 
+/**
+ * Build a read-only derived `RoadNetworkIndex` over `RoutedRoad[]` (ADR-012).
+ * Never duplicates `GraphData`; preserves tile-to-edge membership, entry/exit directions,
+ * lane offsets, and upper/lower overpass ownership for picking and route highlights.
+ */
+export function buildRoadNetworkIndex(
+  routes: readonly RoutedRoad[],
+  forecourts: readonly BuildingForecourt[] = [],
+): RoadNetworkIndex {
+  const tileConns = buildTileConnections(routes, forecourts);
+  const crossings = buildCrossingMap(routes, forecourts);
+  const overpassPlan = planOverpassStructures(routes, tileConns, crossings, forecourts);
+  const routesByEdgeId = new Map<string, RoutedRoad>();
+  const tileMap = new Map<string, TileEdgeRecord[]>();
+
+  for (const road of routes) {
+    routesByEdgeId.set(road.edgeId, road);
+    if (road.isFallback || road.gridCells.length === 0) continue;
+
+    const cells = road.gridCells;
+    for (let i = 0; i < cells.length; i++) {
+      const c = cells[i]!;
+      const k = cellKey(c.gx, c.gz);
+      const entryDir =
+        i > 0 ? dirBitForDelta(cells[i - 1]!.gx - c.gx, cells[i - 1]!.gz - c.gz) || null : null;
+      const exitDir =
+        i < cells.length - 1
+          ? dirBitForDelta(cells[i + 1]!.gx - c.gx, cells[i + 1]!.gz - c.gz) || null
+          : null;
+
+      const crossing = crossings.get(k);
+      const isElevated =
+        (crossing ? crossing.upperEdgeIds.includes(road.edgeId) : false) ||
+        overpassPlan.elevatedSpans.has(k);
+
+      const list = tileMap.get(k) ?? [];
+      list.push({
+        edgeId: road.edgeId,
+        sourceId: road.sourceId,
+        targetId: road.targetId,
+        entryDir,
+        exitDir,
+        laneOffset: road.laneOffset,
+        elevationLayer: isElevated ? 'overpass' : 'ground',
+      });
+      tileMap.set(k, list);
+    }
+  }
+
+  // Deterministic ordering per tile by edgeId
+  for (const list of tileMap.values()) {
+    list.sort((a, b) => a.edgeId.localeCompare(b.edgeId));
+  }
+
+  return {
+    tileToEdges: tileMap,
+    crossings,
+    routesByEdgeId,
+    overpassPlan,
+  };
+}
+
+/** Resolve Y elevation for a route at cell index `i` (ground vs overpass deck). */
+function routeCellElevation(
+  road: RoutedRoad,
+  cell: GridCell,
+  index: RoadNetworkIndex,
+  groundY: number,
+  overpassY: number,
+): number {
+  const k = cellKey(cell.gx, cell.gz);
+  const crossing = index.crossings.get(k);
+  if (crossing?.upperEdgeIds.includes(road.edgeId)) return overpassY;
+  if (index.overpassPlan.elevatedSpans.has(k)) return overpassY;
+  return groundY;
+}
+
+interface RouteStripSegment {
+  readonly x0: number;
+  readonly y0: number;
+  readonly z0: number;
+  readonly x1: number;
+  readonly y1: number;
+  readonly z1: number;
+  readonly elevationLayer: 'ground' | 'overpass';
+}
+
+function buildRouteRibbonSegments(
+  road: RoutedRoad,
+  index: RoadNetworkIndex,
+  groundY: number,
+  overpassY: number,
+): RouteStripSegment[] {
+  const segments: RouteStripSegment[] = [];
+
+  if (road.isFallback || road.gridCells.length < 2) {
+    for (let i = 0; i < road.points.length - 1; i++) {
+      const p0 = road.points[i]!;
+      const p1 = road.points[i + 1]!;
+      const dx = p1.x - p0.x;
+      const dz = p1.y - p0.y;
+      const len = Math.hypot(dx, dz);
+      if (len < 1e-4) continue;
+      const nx = -dz / len;
+      const nz = dx / len;
+      segments.push({
+        x0: p0.x + nx * road.laneOffset,
+        y0: groundY,
+        z0: p0.y + nz * road.laneOffset,
+        x1: p1.x + nx * road.laneOffset,
+        y1: groundY,
+        z1: p1.y + nz * road.laneOffset,
+        elevationLayer: 'ground',
+      });
+    }
+    return segments;
+  }
+
+  const cells = road.gridCells;
+  const fullRampMap = new Map<string, OverpassRampSpec>();
+  for (const r of index.overpassPlan.ramps) {
+    if (r.kind === 'full') {
+      fullRampMap.set(cellKey(r.approachCell.gx, r.approachCell.gz), r);
+    }
+  }
+
+  for (let i = 0; i < cells.length - 1; i++) {
+    const c0 = cells[i]!;
+    const c1 = cells[i + 1]!;
+    const x0Base = c0.gx * CELL;
+    const z0Base = c0.gz * CELL;
+    const x1Base = c1.gx * CELL;
+    const z1Base = c1.gz * CELL;
+    const dx = x1Base - x0Base;
+    const dz = z1Base - z0Base;
+    const len = Math.hypot(dx, dz);
+    if (len < 1e-4) continue;
+    const nx = -dz / len;
+    const nz = dx / len;
+    const ox = nx * road.laneOffset;
+    const oz = nz * road.laneOffset;
+
+    const y0 = routeCellElevation(road, c0, index, groundY, overpassY);
+    const y1 = routeCellElevation(road, c1, index, groundY, overpassY);
+    const k0 = cellKey(c0.gx, c0.gz);
+    const k1 = cellKey(c1.gx, c1.gz);
+    const isOverpass = y0 > groundY + 0.05 || y1 > groundY + 0.05 || fullRampMap.has(k0) || fullRampMap.has(k1);
+
+    segments.push({
+      x0: x0Base + ox,
+      y0,
+      z0: z0Base + oz,
+      x1: x1Base + ox,
+      y1,
+      z1: z1Base + oz,
+      elevationLayer: isOverpass ? 'overpass' : 'ground',
+    });
+  }
+
+  return segments;
+}
+
+function addOrientedRibbonSegment(
+  group: THREE.Group,
+  seg: RouteStripSegment,
+  width: number,
+  thickness: number,
+  material: THREE.Material,
+  name: string,
+  userData?: Record<string, unknown>,
+): THREE.Mesh {
+  const dx = seg.x1 - seg.x0;
+  const dy = seg.y1 - seg.y0;
+  const dz = seg.z1 - seg.z0;
+  const horizLen = Math.hypot(dx, dz);
+  const fullLen = Math.hypot(horizLen, dy) + width * 0.25;
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(width, thickness, fullLen), material);
+  mesh.position.set((seg.x0 + seg.x1) / 2, (seg.y0 + seg.y1) / 2, (seg.z0 + seg.z1) / 2);
+  mesh.rotation.order = 'YXZ';
+  mesh.rotation.y = Math.atan2(dx, dz);
+  mesh.rotation.x = -Math.atan2(dy, Math.max(horizLen, 1e-4));
+  mesh.name = name;
+  if (userData) mesh.userData = userData;
+  group.add(mesh);
+  return mesh;
+}
+
+function renderEdgePickingStrips(
+  markersGroup: THREE.Group,
+  routes: readonly RoutedRoad[],
+  index: RoadNetworkIndex,
+): void {
+  const pickMat = new THREE.MeshBasicMaterial({
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+  });
+
+  for (const road of routes) {
+    const segments = buildRouteRibbonSegments(
+      road,
+      index,
+      Y_CROSSING_OVERLAY + 0.015,
+      Y_OVERPASS_DECK + OVERPASS_THICK / 2 + 0.02,
+    );
+    if (segments.length === 0) continue;
+    const stripGroup = new THREE.Group();
+    stripGroup.name = `edge_pick_strip_${road.edgeId}`;
+    stripGroup.userData = {
+      selectableKind: 'edge_strip',
+      edgeId: road.edgeId,
+    } satisfies SelectableRoadUserData;
+
+    for (const seg of segments) {
+      addOrientedRibbonSegment(
+        stripGroup,
+        seg,
+        PICK_STRIP_WIDTH,
+        0.04,
+        pickMat,
+        `edge_pick_seg_${road.edgeId}`,
+        {
+          selectableKind: 'edge_strip',
+          edgeId: road.edgeId,
+          elevationLayer: seg.elevationLayer,
+        } satisfies SelectableRoadUserData,
+      );
+    }
+    markersGroup.add(stripGroup);
+  }
+}
+
+function createElevatedHoverBadgeTexture(label: string, hint?: string): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const text = hint ? `${label}  ${hint}` : label;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(140, text.length * 22 + 52);
+  canvas.height = 76;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const w = canvas.width;
+  const h = canvas.height;
+  const pad = 5;
+  const radius = 16;
+
+  ctx.fillStyle = '#1E293B';
+  ctx.beginPath();
+  if (typeof ctx.roundRect === 'function') {
+    ctx.roundRect(pad, pad, w - pad * 2, h - pad * 2, radius);
+  } else {
+    ctx.rect(pad, pad, w - pad * 2, h - pad * 2);
+  }
+  ctx.fill();
+
+  ctx.strokeStyle = '#38BDF8';
+  ctx.lineWidth = 5;
+  ctx.stroke();
+
+  ctx.fillStyle = '#F8FAFC';
+  ctx.font = 'bold 32px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, w / 2, h / 2 + 1);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export interface RoadHighlightState {
+  readonly selectedEdgeId: string | null;
+  readonly hoveredEdgeId: string | null;
+  readonly hoveredTileEdgeCount?: number;
+  readonly vertices: readonly Vertex[];
+  readonly directed: boolean;
+  readonly weighted: boolean;
+}
+
+function isRouteElevatedAtCell(
+  road: RoutedRoad,
+  cell: GridCell,
+  index: RoadNetworkIndex,
+): boolean {
+  const k = cellKey(cell.gx, cell.gz);
+  const crossing = index.crossings.get(k);
+  if (crossing?.upperEdgeIds.includes(road.edgeId)) return true;
+  if (index.overpassPlan.elevatedSpans.has(k)) return true;
+  return false;
+}
+
+/**
+ * Render exact full-surface translucent road overlays for a single logical edge directly onto
+ * its asphalt tiles, corners, arms, overpass decks, and sloped ramps (strictly below lane
+ * markings and curbs so markings remain crisp).
+ */
+function renderRouteSurfaceOverlay(
+  group: THREE.Group,
+  road: RoutedRoad,
+  index: RoadNetworkIndex,
+  material: THREE.Material,
+  yBias: number,
+): { midX: number; midY: number; midZ: number } {
+  const groundY = Y_SURFACE_OVERLAY_GROUND + yBias;
+  const deckTopY = Y_OVERPASS_DECK + OVERPASS_THICK / 2;
+  const overpassY = Y_HIGHLIGHT_OVERPASS + yBias;
+  const segName = `road_highlight_seg_${road.edgeId}`;
+  const isReciprocal = Math.abs(road.laneOffset) > 1e-3;
+  const laneSign = road.laneOffset < 0 ? -1 : 1;
+  const laneWidth = isReciprocal ? ROAD_WIDTH / 2 : ROAD_WIDTH;
+  const laneShift = isReciprocal ? laneSign * (ROAD_WIDTH / 4) : 0;
+
+  // Fallback polyline route
+  if (road.isFallback || road.gridCells.length === 0) {
+    let midX = 0;
+    let midZ = 0;
+    for (let i = 0; i < road.points.length - 1; i++) {
+      const p0 = road.points[i]!;
+      const p1 = road.points[i + 1]!;
+      const dx = p1.x - p0.x;
+      const dz = p1.y - p0.y;
+      const len = Math.hypot(dx, dz);
+      if (len < 1e-4) continue;
+      const nx = -dz / len;
+      const nz = dx / len;
+      const ox = nx * (isReciprocal ? laneShift : 0);
+      const oz = nz * (isReciprocal ? laneShift : 0);
+      const mx = (p0.x + p1.x) / 2 + ox;
+      const mz = (p0.y + p1.y) / 2 + oz;
+      const mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(laneWidth, SURFACE_OVERLAY_THICK, len),
+        material,
+      );
+      mesh.position.set(mx, groundY, mz);
+      mesh.rotation.y = Math.atan2(dx, dz);
+      mesh.name = segName;
+      mesh.userData = { edgeId: road.edgeId, elevationLayer: 'ground' };
+      group.add(mesh);
+      if (i === Math.floor((road.points.length - 1) / 2)) {
+        midX = mx;
+        midZ = mz;
+      }
+    }
+    return { midX, midY: groundY, midZ };
+  }
+
+  const cells = road.gridCells;
+  const fullRampByApproach = new Map<string, OverpassRampSpec>();
+  const compactRampsByPair = new Map<string, OverpassRampSpec>();
+  for (const r of index.overpassPlan.ramps) {
+    const ak = cellKey(r.approachCell.gx, r.approachCell.gz);
+    const ck = cellKey(r.crossingCell.gx, r.crossingCell.gz);
+    if (r.kind === 'full') {
+      fullRampByApproach.set(ak, r);
+    } else {
+      compactRampsByPair.set(`${ak}->${ck}`, r);
+      compactRampsByPair.set(`${ck}->${ak}`, r);
+    }
+  }
+
+  const addFlatQuad = (
+    w: number,
+    d: number,
+    x: number,
+    y: number,
+    z: number,
+    elevationLayer: 'ground' | 'overpass',
+  ) => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, SURFACE_OVERLAY_THICK, d), material);
+    mesh.position.set(x, y, z);
+    mesh.name = segName;
+    mesh.userData = { edgeId: road.edgeId, elevationLayer };
+    group.add(mesh);
+  };
+
+  const addSlopedRampOverlay = (spec: OverpassRampSpec, latShift: number, width: number) => {
+    const isFull = spec.kind === 'full';
+    const rampLength = isFull ? CELL : CURB_THICK * 2;
+    const perpX = spec.dirZ;
+    const perpZ = -spec.dirX;
+    const cx =
+      (isFull
+        ? spec.approachCell.gx * CELL
+        : (spec.crossingCell.gx - spec.dirX * HALF_CELL) * CELL) +
+      perpX * latShift;
+    const cz =
+      (isFull
+        ? spec.approachCell.gz * CELL
+        : (spec.crossingCell.gz - spec.dirZ * HALF_CELL) * CELL) +
+      perpZ * latShift;
+    const geom = createRampGeometry(
+      width,
+      rampLength,
+      groundY - SURFACE_OVERLAY_THICK / 2,
+      groundY + SURFACE_OVERLAY_THICK / 2,
+      deckTopY + 0.0005 + yBias,
+      deckTopY + 0.0025 + yBias,
+    );
+    const mesh = new THREE.Mesh(geom, material);
+    mesh.position.set(cx, 0, cz);
+    mesh.rotation.y = Math.atan2(spec.dirX, spec.dirZ);
+    mesh.name = segName;
+    mesh.userData = { edgeId: road.edgeId, elevationLayer: 'overpass', isRamp: true };
+    group.add(mesh);
+  };
+
+  const renderedCompactRamps = new Set<string>();
+  let midX = cells[Math.floor(cells.length / 2)]!.gx * CELL;
+  let midZ = cells[Math.floor(cells.length / 2)]!.gz * CELL;
+  let midY = groundY;
+
+  for (let i = 0; i < cells.length; i++) {
+    const c = cells[i]!;
+    const k = cellKey(c.gx, c.gz);
+    const wx = c.gx * CELL;
+    const wz = c.gz * CELL;
+    const prev = i > 0 ? cells[i - 1]! : null;
+    const next = i < cells.length - 1 ? cells[i + 1]! : null;
+
+    // Determine lateral shift along this route's travel direction for reciprocal edges
+    const tx = (next ? next.gx : c.gx) - (prev ? prev.gx : c.gx);
+    const tz = (next ? next.gz : c.gz) - (prev ? prev.gz : c.gz);
+    const tLen = Math.hypot(tx, tz) || 1;
+    const perpX = -tz / tLen;
+    const perpZ = tx / tLen;
+
+    // Case 1: Elevated overpass deck or elevated bridge span cell
+    if (isRouteElevatedAtCell(road, c, index)) {
+      const crossing = index.crossings.get(k);
+      const axis = crossing?.upperAxis ?? index.overpassPlan.elevatedSpans.get(k) ?? 'ew';
+      const trim = index.overpassPlan.deckTrims.get(k);
+      const startOff = -HALF_CELL + (trim?.trimNeg ? CURB_THICK : 0);
+      const endOff = HALF_CELL - (trim?.trimPos ? CURB_THICK : 0);
+      const deckLen = endOff - startOff;
+      const centerOff = (startOff + endOff) / 2;
+
+      if (axis === 'ew') {
+        addFlatQuad(deckLen, laneWidth, wx + centerOff, overpassY, wz + perpZ * laneShift, 'overpass');
+      } else {
+        addFlatQuad(laneWidth, deckLen, wx + perpX * laneShift, overpassY, wz + centerOff, 'overpass');
+      }
+      if (i === Math.floor(cells.length / 2)) {
+        midX = wx;
+        midZ = wz;
+        midY = overpassY;
+      }
+      continue;
+    }
+
+    // Case 2: Full-cell overpass approach ramp (only when this route connects to the elevated deck)
+    const fullRamp = fullRampByApproach.get(k);
+    if (fullRamp) {
+      const crossingKey = cellKey(fullRamp.crossingCell.gx, fullRamp.crossingCell.gz);
+      const touchesCrossing =
+        (prev && cellKey(prev.gx, prev.gz) === crossingKey && isRouteElevatedAtCell(road, prev, index)) ||
+        (next && cellKey(next.gx, next.gz) === crossingKey && isRouteElevatedAtCell(road, next, index));
+      if (touchesCrossing) {
+        // Align lateral shift with ramp direction vs route direction
+        const dot = tx * fullRamp.dirX + tz * fullRamp.dirZ;
+        const rampLatShift = isReciprocal ? (dot >= 0 ? laneShift : -laneShift) : 0;
+        addSlopedRampOverlay(fullRamp, rampLatShift, laneWidth);
+        if (i === Math.floor(cells.length / 2)) {
+          midX = wx;
+          midZ = wz;
+          midY = (groundY + overpassY) / 2;
+        }
+        continue;
+      }
+    }
+
+    // Check for compact ramp between c and next
+    if (next) {
+      const pairKey = `${k}->${cellKey(next.gx, next.gz)}`;
+      const compactRamp = compactRampsByPair.get(pairKey);
+      if (compactRamp && !renderedCompactRamps.has(pairKey)) {
+        const elevatedNeighbor =
+          isRouteElevatedAtCell(road, c, index) || isRouteElevatedAtCell(road, next, index);
+        if (elevatedNeighbor) {
+          renderedCompactRamps.add(pairKey);
+          const dot = (next.gx - c.gx) * compactRamp.dirX + (next.gz - c.gz) * compactRamp.dirZ;
+          const rampLatShift = isReciprocal ? (dot >= 0 ? laneShift : -laneShift) : 0;
+          addSlopedRampOverlay(compactRamp, rampLatShift, laneWidth);
+        }
+      }
+    }
+
+    // Case 3: Ground tile — compute this logical edge's local bitmask (entryDir | exitDir | port arm)
+    let edgeMask = 0;
+    if (prev) edgeMask |= dirBitForDelta(prev.gx - c.gx, prev.gz - c.gz);
+    if (next) edgeMask |= dirBitForDelta(next.gx - c.gx, next.gz - c.gz);
+    if (i === 0 && road.startAccess && !road.startAccess.isDiagonal) {
+      edgeMask |= dirBitForDelta(
+        -Math.round(road.startAccess.normal.x),
+        -Math.round(road.startAccess.normal.y),
+      );
+    }
+    if (i === cells.length - 1 && road.endAccess && !road.endAccess.isDiagonal) {
+      edgeMask |= dirBitForDelta(
+        -Math.round(road.endAccess.normal.x),
+        -Math.round(road.endAccess.normal.y),
+      );
+    }
+
+    if (isReciprocal) {
+      // Reciprocal directed edge: tint only its own half-lane so A->B and B->A stay distinct
+      const isNS = (edgeMask & (DIR_BIT_N | DIR_BIT_S)) !== 0 && (edgeMask & (DIR_BIT_E | DIR_BIT_W)) === 0;
+      const isEW = (edgeMask & (DIR_BIT_E | DIR_BIT_W)) !== 0 && (edgeMask & (DIR_BIT_N | DIR_BIT_S)) === 0;
+      if (isNS) {
+        addFlatQuad(laneWidth, CELL, wx + perpX * laneShift, groundY, wz, 'ground');
+      } else if (isEW) {
+        addFlatQuad(CELL, laneWidth, wx, groundY, wz + perpZ * laneShift, 'ground');
+      } else {
+        addFlatQuad(laneWidth, laneWidth, wx + perpX * laneShift, groundY, wz + perpZ * laneShift, 'ground');
+      }
+    } else {
+      // Full-width asphalt surface overlay: center core + only this edge's connected arms
+      addFlatQuad(ROAD_WIDTH, ROAD_WIDTH, wx, groundY, wz, 'ground');
+      if (edgeMask & DIR_BIT_N) {
+        addFlatQuad(ROAD_WIDTH, CURB_THICK, wx, groundY, wz - ARM_CENTER_OFFSET, 'ground');
+      }
+      if (edgeMask & DIR_BIT_S) {
+        addFlatQuad(ROAD_WIDTH, CURB_THICK, wx, groundY, wz + ARM_CENTER_OFFSET, 'ground');
+      }
+      if (edgeMask & DIR_BIT_E) {
+        addFlatQuad(CURB_THICK, ROAD_WIDTH, wx + ARM_CENTER_OFFSET, groundY, wz, 'ground');
+      }
+      if (edgeMask & DIR_BIT_W) {
+        addFlatQuad(CURB_THICK, ROAD_WIDTH, wx - ARM_CENTER_OFFSET, groundY, wz, 'ground');
+      }
+    }
+
+    if (i === Math.floor(cells.length / 2)) {
+      midX = wx;
+      midZ = wz;
+      midY = groundY;
+    }
+  }
+
+  return { midX, midY, midZ };
+}
+
+/**
+ * Rebuild only the lightweight `road_highlights` layer (full-surface translucent road tint
+ * overlays + elevated full-label hover/selected badge) without touching `road_pavement` or
+ * `road_edge_markers`.
+ */
+export function updateRoadHighlights(
+  highlightsGroup: THREE.Group,
+  index: RoadNetworkIndex,
+  state: RoadHighlightState,
+): void {
+  while (highlightsGroup.children.length > 0) {
+    const child = highlightsGroup.children[0];
+    if (!child) break;
+    highlightsGroup.remove(child);
+    disposeRoadGroup(child);
+  }
+
+  const vertexLabelById = new Map(state.vertices.map((v) => [v.id, v.label]));
+  const targets: Array<{ edgeId: string; isSelected: boolean; hint?: string; yBias: number }> = [];
+
+  if (state.selectedEdgeId && index.routesByEdgeId.has(state.selectedEdgeId)) {
+    targets.push({ edgeId: state.selectedEdgeId, isSelected: true, yBias: 0 });
+  }
+  if (
+    state.hoveredEdgeId &&
+    state.hoveredEdgeId !== state.selectedEdgeId &&
+    index.routesByEdgeId.has(state.hoveredEdgeId)
+  ) {
+    const extra = (state.hoveredTileEdgeCount ?? 1) - 1;
+    targets.push({
+      edgeId: state.hoveredEdgeId,
+      isSelected: false,
+      hint: extra > 0 ? `+${extra} more` : undefined,
+      yBias: 0.001,
+    });
+  }
+
+  for (const target of targets) {
+    const road = index.routesByEdgeId.get(target.edgeId);
+    if (!road) continue;
+
+    const surfaceMat = new THREE.MeshBasicMaterial({
+      color: target.isSelected ? HIGHLIGHT_SELECT_COLOR : HIGHLIGHT_HOVER_COLOR,
+      transparent: true,
+      opacity: target.isSelected ? 0.38 : 0.32,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+
+    const overlayGroup = new THREE.Group();
+    overlayGroup.name = `road_highlight_ribbon_${road.edgeId}`;
+    overlayGroup.userData = {
+      edgeId: road.edgeId,
+      isSelected: target.isSelected,
+    };
+
+    const midpoint = renderRouteSurfaceOverlay(
+      overlayGroup,
+      road,
+      index,
+      surfaceMat,
+      target.yBias,
+    );
+    highlightsGroup.add(overlayGroup);
+
+    // Elevated high-contrast full-label badge (readable in both angled perspective and top-down views)
+    const srcLabel = vertexLabelById.get(road.sourceId) ?? road.sourceId;
+    const dstLabel = vertexLabelById.get(road.targetId) ?? road.targetId;
+    const fullLabel = formatEdgeLabel(srcLabel, dstLabel, road.weight, {
+      directed: state.directed,
+      weighted: state.weighted,
+      compact: false,
+    });
+    const badgeTex = createElevatedHoverBadgeTexture(fullLabel, target.hint);
+    const badgeMat = new THREE.SpriteMaterial({
+      map: badgeTex,
+      color: badgeTex ? 0xffffff : 0x38bdf8,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const badge = new THREE.Sprite(badgeMat);
+    badge.name = `road_highlight_badge_${road.edgeId}`;
+    badge.renderOrder = 20;
+
+    badge.position.set(midpoint.midX, midpoint.midY + 1.45, midpoint.midZ);
+    const textForWidth = target.hint ? `${fullLabel}  ${target.hint}` : fullLabel;
+    const scaleY = 0.68;
+    const aspect = Math.max(140, textForWidth.length * 22 + 52) / 76;
+    badge.scale.set(scaleY * aspect, scaleY, 1);
+    badge.userData = { edgeId: road.edgeId, label: fullLabel, isSelected: target.isSelected };
+    highlightsGroup.add(badge);
+  }
+}
+
 export function createRoadNetworkGroup(
   routes: readonly RoutedRoad[],
   options: RoadRenderOptions,
 ): THREE.Group {
   const root = new THREE.Group();
   root.name = 'road_network';
+
+  const pavementGroup = new THREE.Group();
+  pavementGroup.name = 'road_pavement';
+  const markersGroup = new THREE.Group();
+  markersGroup.name = 'road_edge_markers';
+  const highlightsGroup = new THREE.Group();
+  highlightsGroup.name = 'road_highlights';
+
+  root.add(pavementGroup);
+  root.add(markersGroup);
+  root.add(highlightsGroup);
 
   const mats = makeMaterials();
   const thresholdMat = new THREE.MeshStandardMaterial({
@@ -1442,16 +2313,20 @@ export function createRoadNetworkGroup(
   });
   const forecourts = options.forecourts ?? [];
   const tileConns = buildTileConnections(routes, forecourts);
-  const crossingMap = buildCrossingMap(routes, forecourts);
+  const index = buildRoadNetworkIndex(routes, forecourts);
+  const crossingMap = index.crossings;
+  const overpassPlan = index.overpassPlan;
   const diagCornerMap = buildDiagonalCornerMaskMap(routes, forecourts);
   const forecourtCornerMap = buildForecourtInteriorCornerMap(forecourts);
-  const overpassPlan = planOverpassStructures(routes, tileConns, crossingMap, forecourts);
+
+  root.userData.roadNetworkIndex = index;
 
   for (const [spanKey, axis] of overpassPlan.elevatedSpans) {
     const [gx, gz] = spanKey.split(',').map(Number) as [number, number];
     const spanGroup = new THREE.Group();
     spanGroup.name = `overpass_span_${spanKey}`;
-    renderElevatedDeckSegment(
+    const spanEdgeIds = (index.tileToEdges.get(spanKey) ?? []).map((r) => r.edgeId);
+    const deckMesh = renderElevatedDeckSegment(
       spanGroup,
       gx * CELL,
       gz * CELL,
@@ -1460,11 +2335,17 @@ export function createRoadNetworkGroup(
       'road_overpass_span_deck',
       overpassPlan.deckTrims.get(spanKey),
     );
-    root.add(spanGroup);
+    deckMesh.userData = {
+      selectableKind: 'overpass_deck',
+      cellKey: spanKey,
+      edgeIds: spanEdgeIds,
+      elevationLayer: 'overpass',
+    } satisfies SelectableRoadUserData;
+    pavementGroup.add(spanGroup);
   }
 
   for (const ramp of overpassPlan.ramps) {
-    renderOverpassApproachRamp(root, ramp, mats);
+    renderOverpassApproachRamp(pavementGroup, ramp, mats);
   }
 
   for (const [key, bitmask] of tileConns) {
@@ -1472,6 +2353,15 @@ export function createRoadNetworkGroup(
     const [gx, gz] = key.split(',').map(Number) as [number, number];
     const tileGroup = new THREE.Group();
     tileGroup.name = `tile_${key}`;
+    const tileRecords = index.tileToEdges.get(key) ?? [];
+    const tileEdgeIds = [...new Set(tileRecords.map((r) => r.edgeId))].sort();
+    const tileUserData: SelectableRoadUserData = {
+      selectableKind: 'tile',
+      cellKey: key,
+      edgeIds: tileEdgeIds,
+      elevationLayer: 'ground',
+    };
+    tileGroup.userData = tileUserData;
     renderTile(
       tileGroup,
       gx,
@@ -1483,11 +2373,19 @@ export function createRoadNetworkGroup(
       forecourtCornerMap.get(key),
       overpassPlan.deckTrims.get(key),
     );
-    root.add(tileGroup);
+    // Propagate tile selectable metadata to ground meshes without overwriting overpass_deck metadata
+    tileGroup.traverse((obj) => {
+      if (obj !== tileGroup && !obj.userData?.selectableKind) {
+        obj.userData = { ...obj.userData, ...tileUserData };
+      }
+    });
+    pavementGroup.add(tileGroup);
   }
 
   const signPlacements = options.weighted
-    ? computeWeightSignPlacements(routes, options.vertices ?? [])
+    ? computeWeightSignPlacements(routes, options.vertices ?? [], {
+        alwaysShowFullEdgeLabels: options.alwaysShowFullEdgeLabels,
+      })
     : [];
   const signByEdgeId = new Map(signPlacements.map((p) => [p.edgeId, p]));
   const renderedAccessKeys = new Set<string>();
@@ -1498,7 +2396,7 @@ export function createRoadNetworkGroup(
     renderedAccessKeys.add(key);
     if (access.isDiagonal && access.receivingCorner) {
       renderDiagonalDriveway(
-        root,
+        pavementGroup,
         {
           buildingCenter: { x: access.buildingCenter.x, z: access.buildingCenter.y },
           normal: { x: access.normal.x, z: access.normal.y },
@@ -1510,7 +2408,7 @@ export function createRoadNetworkGroup(
       );
     } else if (!access.isDiagonal) {
       renderCardinalThresholdStub(
-        root,
+        pavementGroup,
         {
           anchor: { x: access.anchor.x, z: access.anchor.y },
           normal: { x: access.normal.x, z: access.normal.y },
@@ -1527,31 +2425,147 @@ export function createRoadNetworkGroup(
       for (let i = 0; i < road.points.length - 1; i++) {
         const p0 = road.points[i]!;
         const p1 = road.points[i + 1]!;
-        renderPolylineSegment(root, p0, p1, road.laneOffset, mats);
+        renderPolylineSegment(pavementGroup, p0, p1, road.laneOffset, mats);
       }
     } else if (road.points.length >= 2 && road.gridCells.length > 0) {
       if (road.startAccess) {
         renderEndpointAccess(road.startAccess);
       } else {
-        renderEntranceStub(root, road.points[0]!, road.gridCells[0]!, mats);
+        renderEntranceStub(pavementGroup, road.points[0]!, road.gridCells[0]!, mats);
       }
       if (road.endAccess) {
         renderEndpointAccess(road.endAccess);
       } else {
-        renderEntranceStub(root, road.points[road.points.length - 1]!, road.gridCells[road.gridCells.length - 1]!, mats);
+        renderEntranceStub(pavementGroup, road.points[road.points.length - 1]!, road.gridCells[road.gridCells.length - 1]!, mats);
       }
     }
 
     if (options.directed) {
-      renderArrowheads(root, road, tileConns, mats);
+      renderArrowheads(markersGroup, road, tileConns, mats);
     }
     const placement = signByEdgeId.get(road.edgeId);
     if (placement) {
-      renderSignpost(root, placement);
+      renderSignpost(markersGroup, placement);
     }
   }
 
+  renderEdgePickingStrips(markersGroup, routes, index);
+
   return root;
+}
+
+export interface RoadPickResult {
+  readonly kind: 'edge' | 'shared_tile';
+  readonly edgeId: string;
+  readonly coLocatedEdgeIds: readonly string[];
+  readonly cellKey: string | null;
+  readonly source: SelectableRoadKind;
+}
+
+/**
+ * Deterministically cycle through co-located edge IDs on a shared tile.
+ * Always operates on a sorted unique copy so repeated clicks cycle predictably.
+ */
+export function cycleSharedTileEdge(
+  edgeIds: readonly string[],
+  currentEdgeId: string | null,
+): string | null {
+  const unique = [...new Set(edgeIds)].sort((a, b) => a.localeCompare(b));
+  if (unique.length === 0) return null;
+  if (!currentEdgeId) return unique[0]!;
+  const idx = unique.indexOf(currentEdgeId);
+  if (idx === -1) return unique[0]!;
+  return unique[(idx + 1) % unique.length]!;
+}
+
+/**
+ * Three-tier layered road pick resolver (ADR-012):
+ * 1. Signposts & directional arrows (`edgeId` direct hit)
+ * 2. Per-edge invisible picking strips (`edgeId` direct hit, preserving lane/overpass separation)
+ * 3. Overpass deck / shared pavement tile fallback (deterministic cycling when multi-edge)
+ */
+export function resolveRoadPickFromHits(
+  hits: ReadonlyArray<{ readonly userData: Record<string, unknown>; readonly distance: number }>,
+  currentSelectedEdgeId: string | null,
+  cycleOnSharedTile: boolean,
+): RoadPickResult | null {
+  // Tier 1: Signposts and directional arrows
+  for (const hit of hits) {
+    const ud = hit.userData as Partial<SelectableRoadUserData> | undefined;
+    if ((ud?.selectableKind === 'signpost' || ud?.selectableKind === 'arrow') && ud.edgeId) {
+      return {
+        kind: 'edge',
+        edgeId: ud.edgeId,
+        coLocatedEdgeIds: [ud.edgeId],
+        cellKey: ud.cellKey ?? null,
+        source: ud.selectableKind,
+      };
+    }
+  }
+
+  // Tier 2: Per-edge lane/overpass picking strips
+  // Collect all strips at approximately the closest strip distance (within 0.08 world units)
+  // so that genuinely co-located ground strips on a shared tile can still be distinguished from
+  // spatially separated reciprocal lanes or upper-vs-lower overpass strips.
+  const stripHits = hits.filter(
+    (h) => (h.userData as Partial<SelectableRoadUserData> | undefined)?.selectableKind === 'edge_strip' &&
+      Boolean((h.userData as Partial<SelectableRoadUserData> | undefined)?.edgeId),
+  );
+  if (stripHits.length > 0) {
+    const nearestDist = stripHits[0]!.distance;
+    const nearStrips = stripHits.filter((h) => Math.abs(h.distance - nearestDist) <= 0.08);
+    const uniqueEdgeIds = [
+      ...new Set(nearStrips.map((h) => String((h.userData as Partial<SelectableRoadUserData>).edgeId))),
+    ].sort((a, b) => a.localeCompare(b));
+
+    if (uniqueEdgeIds.length === 1) {
+      return {
+        kind: 'edge',
+        edgeId: uniqueEdgeIds[0]!,
+        coLocatedEdgeIds: uniqueEdgeIds,
+        cellKey: null,
+        source: 'edge_strip',
+      };
+    }
+    const chosen = cycleOnSharedTile
+      ? cycleSharedTileEdge(uniqueEdgeIds, currentSelectedEdgeId)
+      : uniqueEdgeIds[0]!;
+    if (chosen) {
+      return {
+        kind: 'shared_tile',
+        edgeId: chosen,
+        coLocatedEdgeIds: uniqueEdgeIds,
+        cellKey: null,
+        source: 'edge_strip',
+      };
+    }
+  }
+
+  // Tier 3: Overpass deck or shared pavement tile fallback
+  for (const hit of hits) {
+    const ud = hit.userData as Partial<SelectableRoadUserData> | undefined;
+    if (
+      (ud?.selectableKind === 'overpass_deck' || ud?.selectableKind === 'tile') &&
+      ud.edgeIds &&
+      ud.edgeIds.length > 0
+    ) {
+      const uniqueEdgeIds = [...new Set(ud.edgeIds)].sort((a, b) => a.localeCompare(b));
+      const chosen = cycleOnSharedTile
+        ? cycleSharedTileEdge(uniqueEdgeIds, currentSelectedEdgeId)
+        : uniqueEdgeIds[0]!;
+      if (chosen) {
+        return {
+          kind: uniqueEdgeIds.length > 1 ? 'shared_tile' : 'edge',
+          edgeId: chosen,
+          coLocatedEdgeIds: uniqueEdgeIds,
+          cellKey: ud.cellKey ?? null,
+          source: ud.selectableKind,
+        };
+      }
+    }
+  }
+
+  return null;
 }
 
 export function createRoadGroup(
@@ -1562,5 +2576,6 @@ export function createRoadGroup(
     directed: options?.directed ?? false,
     weighted: options?.weighted ?? false,
     vertices: options?.vertices,
+    alwaysShowFullEdgeLabels: options?.alwaysShowFullEdgeLabels,
   });
 }

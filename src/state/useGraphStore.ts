@@ -221,9 +221,18 @@ interface GraphStoreState {
   prototypeUiHidden: boolean;
   lastAssignedStyleId: string | null;
   lastError: string | null;
+  selectedVertexId: string | null;
+  selectedEdgeId: string | null;
+  hoveredEdgeId: string | null;
+  coLocatedEdgeIds: readonly string[];
+  hoveredTileEdgeIds: readonly string[];
   addBuilding: (position: Point2D, buildingStyleId?: string) => void;
   connectBuildings: (sourceId: string, targetId: string, weight?: number) => void;
   removeBuilding: (vertexId: string) => void;
+  selectVertex: (vertexId: string | null) => void;
+  selectEdge: (edgeId: string | null, coLocatedEdgeIds?: readonly string[]) => void;
+  setHoveredEdge: (edgeId: string | null, coLocatedEdgeIds?: readonly string[]) => void;
+  clearSelection: () => void;
   toggleGrid: () => void;
   toggleDirected: () => void;
   setShowGrid: (visible: boolean) => void;
@@ -372,6 +381,11 @@ export const useGraphStore = create<GraphStoreState>((set) => ({
   prototypeUiHidden: initialProto.prototypeUiHidden,
   lastAssignedStyleId: initialLastStyle,
   lastError: null,
+  selectedVertexId: null,
+  selectedEdgeId: null,
+  hoveredEdgeId: null,
+  coLocatedEdgeIds: [],
+  hoveredTileEdgeIds: [],
 
   addBuilding: (position, buildingStyleId) =>
     set((state) => {
@@ -412,7 +426,52 @@ export const useGraphStore = create<GraphStoreState>((set) => ({
     set((state) => {
       const res = removeVertex(state.graph, vertexId);
       if (!res.ok) return { lastError: res.message };
-      return { graph: res.graph, lastError: null };
+      const stillHasSelectedEdge =
+        state.selectedEdgeId !== null && res.graph.edges.some((e) => e.id === state.selectedEdgeId);
+      return {
+        graph: res.graph,
+        lastError: null,
+        selectedVertexId: state.selectedVertexId === vertexId ? null : state.selectedVertexId,
+        selectedEdgeId: stillHasSelectedEdge ? state.selectedEdgeId : null,
+        coLocatedEdgeIds: stillHasSelectedEdge ? state.coLocatedEdgeIds : [],
+      };
+    }),
+
+  selectVertex: (vertexId) =>
+    set({
+      selectedVertexId: vertexId,
+      selectedEdgeId: null,
+      coLocatedEdgeIds: [],
+    }),
+
+  selectEdge: (edgeId, coLocatedEdgeIds = []) =>
+    set({
+      selectedVertexId: null,
+      selectedEdgeId: edgeId,
+      coLocatedEdgeIds: edgeId ? (coLocatedEdgeIds.length > 0 ? coLocatedEdgeIds : [edgeId]) : [],
+    }),
+
+  setHoveredEdge: (edgeId, coLocatedEdgeIds = []) =>
+    set((state) => {
+      const nextCo = edgeId ? (coLocatedEdgeIds.length > 0 ? coLocatedEdgeIds : [edgeId]) : [];
+      if (
+        state.hoveredEdgeId === edgeId &&
+        state.hoveredTileEdgeIds.length === nextCo.length &&
+        state.hoveredTileEdgeIds.every((id, i) => id === nextCo[i])
+      ) {
+        return state;
+      }
+      return {
+        hoveredEdgeId: edgeId,
+        hoveredTileEdgeIds: nextCo,
+      };
+    }),
+
+  clearSelection: () =>
+    set({
+      selectedVertexId: null,
+      selectedEdgeId: null,
+      coLocatedEdgeIds: [],
     }),
 
   toggleGrid: () => set((state) => ({ showGrid: !state.showGrid })),
@@ -474,6 +533,15 @@ export const useGraphStore = create<GraphStoreState>((set) => ({
   resetStarterTown: () => {
     const fresh = createStarterGraph();
     const lastStyle = fresh.vertices[fresh.vertices.length - 1]?.buildingStyleId ?? null;
-    set({ graph: fresh, lastAssignedStyleId: lastStyle, lastError: null });
+    set({
+      graph: fresh,
+      lastAssignedStyleId: lastStyle,
+      lastError: null,
+      selectedVertexId: null,
+      selectedEdgeId: null,
+      hoveredEdgeId: null,
+      coLocatedEdgeIds: [],
+      hoveredTileEdgeIds: [],
+    });
   },
 }));
