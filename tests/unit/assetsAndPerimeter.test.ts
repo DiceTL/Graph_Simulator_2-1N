@@ -16,7 +16,10 @@ import {
   SHARED_BUILDING_FOOTPRINT,
   SHARED_ENTRANCE_ANCHOR,
 } from '../../src/renderer/buildings.ts';
-import { SHARED_OUTLINE_MATERIAL } from '../../src/renderer/assets/voxelPrimitives.ts';
+import {
+  appendMergedBoxAssemblyOutlines,
+  SHARED_OUTLINE_MATERIAL,
+} from '../../src/renderer/assets/voxelPrimitives.ts';
 import { DEFAULT_TERRAIN_DIMENSIONS } from '../../src/renderer/config.ts';
 import {
   createPerimeterFoliageGroup,
@@ -227,10 +230,10 @@ describe('T1.1 Perimeter Terrain, Voxel Foliage & Toggleable Grid', () => {
       expect(outlineObj.material).toBe(SHARED_OUTLINE_MATERIAL);
       expect((outlineObj.material as THREE.LineBasicMaterial).color.getHex()).toBe(0x000000);
 
-      // Selective outlining: each outlined box contributes 24 vertices (12 edges * 2)
-      const outlinedBoxCount = outlineObj.geometry.getAttribute('position').count / 24;
-      expect(outlinedBoxCount).toBeGreaterThanOrEqual(4);
-      expect(outlinedBoxCount).toBeLessThan(meshCount);
+      // Connected architectural outlines: non-empty batched segments, fewer edges than naively outlining every mesh
+      const segmentCount = outlineObj.geometry.getAttribute('position').count / 2;
+      expect(segmentCount).toBeGreaterThanOrEqual(24);
+      expect(segmentCount).toBeLessThan(meshCount * 12);
 
       // 360-degree rotation readiness: footprint bounds remain valid at 0°, 90°, 180°, 270°
       for (const quarter of [0, 1, 2, 3]) {
@@ -261,5 +264,24 @@ describe('T1.1 Perimeter Terrain, Voxel Foliage & Toggleable Grid', () => {
     const nextSlot = findNextAvailablePlacementSlot(starter.vertices);
     expect(nextSlot).not.toBeNull();
     expect(isPositionWithinBuildableArea(nextSlot!)).toBe(true);
+  });
+
+  it('merges connected box assemblies into seam-free exterior outlines', () => {
+    // Two flush adjacent 1x1x1 boxes sharing a coplanar wall should merge into 12 outer edges (24 vertices),
+    // not 24 separate box edges (48 vertices)
+    const adjacent: number[] = [];
+    appendMergedBoxAssemblyOutlines(adjacent, [
+      { x: -0.5, y: 0.5, z: 0, w: 1, h: 1, d: 1 },
+      { x: 0.5, y: 0.5, z: 0, w: 1, h: 1, d: 1 },
+    ]);
+    expect(adjacent.length / 6).toBe(12);
+
+    // Overlapping L-shaped parapet corner should eliminate duplicate corner lines (18 exterior edges, not 24)
+    const corner: number[] = [];
+    appendMergedBoxAssemblyOutlines(corner, [
+      { x: 0, y: 0.5, z: 0, w: 2, h: 1, d: 0.4 },
+      { x: -0.8, y: 0.5, z: -0.8, w: 0.4, h: 1, d: 2 },
+    ]);
+    expect(corner.length / 6).toBe(18);
   });
 });

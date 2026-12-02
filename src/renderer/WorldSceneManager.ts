@@ -89,6 +89,9 @@ export class WorldSceneManager {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'default' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(width, height);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.NeutralToneMapping;
+    this.renderer.toneMappingExposure = 1.12;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.domElement.style.display = 'block';
@@ -120,28 +123,33 @@ export class WorldSceneManager {
   }
 
   private setupLighting(): void {
-    // Soft warm sky/ground hemisphere bounce
-    const hemi = new THREE.HemisphereLight(0xfff8ea, 0x9aa46c, 0.85);
+    // Warm ambient lift so shaded facades and cast shadows stay soft and readable
+    const ambient = new THREE.AmbientLight(0xfff7e8, 0.55);
+    this.scene.add(ambient);
+
+    // Bright warm sky / sunlit sage-ground hemisphere bounce
+    const hemi = new THREE.HemisphereLight(0xfffbf0, 0xc4cf82, 1.05);
     this.scene.add(hemi);
 
-    // Primary daylight key light from the upper-left casting soft contact shadows
-    const sun = new THREE.DirectionalLight(0xfff3d6, 1.18);
-    sun.position.set(-20, 32, 17);
+    // Primary golden daylight key light from the upper-left casting soft shadows
+    const sun = new THREE.DirectionalLight(0xfff4d8, 1.85);
+    sun.position.set(-22, 34, 18);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
     sun.shadow.camera.near = 2;
-    sun.shadow.camera.far = 90;
-    sun.shadow.camera.left = -26;
-    sun.shadow.camera.right = 26;
-    sun.shadow.camera.top = 22;
-    sun.shadow.camera.bottom = -22;
-    sun.shadow.bias = -0.0004;
-    sun.shadow.normalBias = 0.02;
+    sun.shadow.camera.far = 96;
+    sun.shadow.camera.left = -28;
+    sun.shadow.camera.right = 28;
+    sun.shadow.camera.top = 24;
+    sun.shadow.camera.bottom = -24;
+    sun.shadow.bias = -0.00035;
+    sun.shadow.normalBias = 0.025;
+    sun.shadow.radius = 2.5;
     this.scene.add(sun);
 
-    // Subtle warm fill light from the right so shaded facades stay legible
-    const fill = new THREE.DirectionalLight(0xfff1dc, 0.28);
-    fill.position.set(12, 10, 10);
+    // Gentle warm front-right fill light so right/front facades stay crisp without flattening depth
+    const fill = new THREE.DirectionalLight(0xfff0d4, 0.58);
+    fill.position.set(18, 16, 16);
     fill.castShadow = false;
     this.scene.add(fill);
   }

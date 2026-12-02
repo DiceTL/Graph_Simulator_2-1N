@@ -11,8 +11,25 @@ export const SHARED_OUTLINE_MATERIAL = new THREE.LineBasicMaterial({
 SHARED_OUTLINE_MATERIAL.userData.shared = true;
 
 const OUTLINE_EDGE_THRESHOLD_DEG = 30;
-/** Subtle outward offset (world units) preventing coplanar z-fighting on outlined boxes. */
-const OUTLINE_Z_FIGHT_OFFSET = 0.0025;
+/** Subtle outward offset (world units) preventing coplanar z-fighting on outlined geometry. */
+const OUTLINE_Z_FIGHT_OFFSET = 0.003;
+const PLANE_MERGE_EPS = 1e-4;
+
+export interface OutlineBox {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly w: number;
+  readonly h: number;
+  readonly d: number;
+}
+
+export interface OutlineAssemblyOptions {
+  /** Emit inner 90° concave crease edges (e.g. recessed parapet wells). Defaults to true. */
+  readonly includeConcave?: boolean;
+  /** Suppress edges running parallel to selected axes (useful for stepped roofs). */
+  readonly suppressZInterior?: boolean;
+}
 
 export interface BoxOptions {
   readonly roughness?: number;
@@ -20,19 +37,258 @@ export interface BoxOptions {
   readonly castShadow?: boolean;
   readonly receiveShadow?: boolean;
   readonly name?: string;
-  /** When true, emit thin black architectural edges for this major visible component. */
+  /** When true, emit thin black architectural edges for this standalone component. */
   readonly outline?: boolean;
   /** Optional flat position buffer (`x,y,z,...`) to batch outlines into one `LineSegments` per building. */
   readonly outlineCollector?: number[];
+  /** Optional connected-assembly list; boxes pushed here are merged before extracting exterior edges. */
+  readonly outlineAssembly?: OutlineBox[];
 }
 
 export function createOutlineCollector(): number[] {
   return [];
 }
 
+export function createOutlineAssembly(): OutlineBox[] {
+  return [];
+}
+
+function uniqueSortedPlanes(values: number[]): number[] {
+  values.sort((a, b) => a - b);
+  const out: number[] = [];
+  for (const v of values) {
+    if (out.length === 0 || v - out[out.length - 1]! > PLANE_MERGE_EPS) {
+      out.push(v);
+    }
+  }
+  return out;
+}
+
+/**
+ * Extract clean, connected exterior architectural edges from a logical assembly of axis-aligned boxes.
+ * Removes internal overlapping faces, suppresses coplanar seams between flush/touching boxes,
+ * merges collinear segments, and biases lines slightly outward toward empty space to avoid z-fighting.
+ */
+export function appendMergedBoxAssemblyOutlines(
+  collector: number[],
+  boxes: readonly OutlineBox[],
+  options?: OutlineAssemblyOptions,
+): void {
+  if (boxes.length === 0) return;
+
+  const includeConcave = options?.includeConcave ?? true;
+  const xsRaw: number[] = [];
+  const ysRaw: number[] = [];
+  const zsRaw: number[] = [];
+
+  const bounds = boxes.map((b) => {
+    const minX = b.x - b.w / 2;
+    const maxX = b.x + b.w / 2;
+    const minY = b.y - b.h / 2;
+    const maxY = b.y + b.h / 2;
+    const minZ = b.z - b.d / 2;
+    const maxZ = b.z + b.d / 2;
+    xsRaw.push(minX, maxX);
+    ysRaw.push(minY, maxY);
+    zsRaw.push(minZ, maxZ);
+    return { minX, maxX, minY, maxY, minZ, maxZ };
+  });
+
+  const xs = uniqueSortedPlanes(xsRaw);
+  const ys = uniqueSortedPlanes(ysRaw);
+  const zs = uniqueSortedPlanes(zsRaw);
+  const nx = xs.length - 1;
+  const ny = ys.length - 1;
+  const nz = zs.length - 1;
+  if (nx <= 0 || ny <= 0 || nz <= 0) return;
+
+  const occ = new Uint8Array(nx * ny * nz);
+  const idx = (ix: number, iy: number, iz: number) => (ix * ny + iy) * nz + iz;
+
+  for (let ix = 0; ix < nx; ix++) {
+    const cx = (xs[ix]! + xs[ix + 1]!) * 0.5;
+    for (let iy = 0; iy < ny; iy++) {
+      const cy = (ys[iy]! + ys[iy + 1]!) * 0.5;
+      for (let iz = 0; iz < nz; iz++) {
+        const cz = (zs[iz]! + zs[iz + 1]!) * 0.5;
+        for (const b of bounds) {
+          if (
+            cx >= b.minX - 1e-5 &&
+            cx <= b.maxX + 1e-5 &&
+            cy >= b.minY - 1e-5 &&
+            cy <= b.maxY + 1e-5 &&
+            cz >= b.minZ - 1e-5 &&
+            cz <= b.maxZ + 1e-5
+          ) {
+            occ[idx(ix, iy, iz)] = 1;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  const getOcc = (ix: number, iy: number, iz: number): number => {
+    if (ix < 0 || ix >= nx || iy < 0 || iy >= ny || iz < 0 || iz >= nz) return 0;
+    return occ[idx(ix, iy, iz)]!;
+  };
+
+  /**
+   * Evaluate the 4 cells surrounding a grid edge:
+   * c00=(-u,-v), c10=(+u,-v), c01=(-u,+v), c11=(+u,+v).
+   * Returns packed outward bias `(du, dv)` in {-1, 0, 1} or null if no edge should be drawn.
+   */
+  const classifyEdge = (c00: number, c10: number, c01: number, c11: number): [number, number] | null => {
+    const sum = c00 + c10 + c01 + c11;
+    if (sum === 0 || sum === 4) return null;
+    if (sum === 2) {
+      // Coplanar flat surface (2 adjacent cells occupied) -> suppress internal seam
+      if ((c00 === c10 && c01 === c11) || (c00 === c01 && c10 === c11)) return null;
+      // Diagonal touch -> draw un-biased edge
+      return [0, 0];
+    }
+    if (sum === 3 && !includeConcave) return null;
+    // Bias toward empty neighbor cells so lines sit slightly outside solid faces
+    const du = Math.sign((1 - c10) + (1 - c11) - ((1 - c00) + (1 - c01)));
+    const dv = Math.sign((1 - c01) + (1 - c11) - ((1 - c00) + (1 - c10)));
+    return [du, dv];
+  };
+
+  // 1. Edges parallel to X (fixed iy, iz; varying ix)
+  for (let iy = 0; iy <= ny; iy++) {
+    for (let iz = 0; iz <= nz; iz++) {
+      let runStart = -1;
+      let runKey = 0;
+      let runDy = 0;
+      let runDz = 0;
+      for (let ix = 0; ix <= nx; ix++) {
+        const edge =
+          ix < nx
+            ? classifyEdge(
+                getOcc(ix, iy - 1, iz - 1),
+                getOcc(ix, iy, iz - 1),
+                getOcc(ix, iy - 1, iz),
+                getOcc(ix, iy, iz),
+              )
+            : null;
+        const key = edge ? (edge[0] + 2) * 5 + (edge[1] + 2) : 0;
+        if (key !== runKey) {
+          if (runStart !== -1) {
+            const y = ys[iy]! + runDy * OUTLINE_Z_FIGHT_OFFSET;
+            const z = zs[iz]! + runDz * OUTLINE_Z_FIGHT_OFFSET;
+            collector.push(xs[runStart]!, y, z, xs[ix]!, y, z);
+          }
+          if (edge) {
+            runStart = ix;
+            runKey = key;
+            runDy = edge[0];
+            runDz = edge[1];
+          } else {
+            runStart = -1;
+            runKey = 0;
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Edges parallel to Y (fixed ix, iz; varying iy)
+  for (let ix = 0; ix <= nx; ix++) {
+    for (let iz = 0; iz <= nz; iz++) {
+      let runStart = -1;
+      let runKey = 0;
+      let runDx = 0;
+      let runDz = 0;
+      for (let iy = 0; iy <= ny; iy++) {
+        const edge =
+          iy < ny
+            ? classifyEdge(
+                getOcc(ix - 1, iy, iz - 1),
+                getOcc(ix, iy, iz - 1),
+                getOcc(ix - 1, iy, iz),
+                getOcc(ix, iy, iz),
+              )
+            : null;
+        const key = edge ? (edge[0] + 2) * 5 + (edge[1] + 2) : 0;
+        if (key !== runKey) {
+          if (runStart !== -1) {
+            const x = xs[ix]! + runDx * OUTLINE_Z_FIGHT_OFFSET;
+            const z = zs[iz]! + runDz * OUTLINE_Z_FIGHT_OFFSET;
+            collector.push(x, ys[runStart]!, z, x, ys[iy]!, z);
+          }
+          if (edge) {
+            runStart = iy;
+            runKey = key;
+            runDx = edge[0];
+            runDz = edge[1];
+          } else {
+            runStart = -1;
+            runKey = 0;
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Edges parallel to Z (fixed ix, iy; varying iz)
+  for (let ix = 0; ix <= nx; ix++) {
+    for (let iy = 0; iy <= ny; iy++) {
+      let runStart = -1;
+      let runKey = 0;
+      let runDx = 0;
+      let runDy = 0;
+      for (let iz = 0; iz <= nz; iz++) {
+        let edge =
+          iz < nz
+            ? classifyEdge(
+                getOcc(ix - 1, iy - 1, iz),
+                getOcc(ix, iy - 1, iz),
+                getOcc(ix - 1, iy, iz),
+                getOcc(ix, iy, iz),
+              )
+            : null;
+        if (edge && options?.suppressZInterior && ix > 0 && ix < nx && iy > 0 && iy < ny) {
+          edge = null;
+        }
+        const key = edge ? (edge[0] + 2) * 5 + (edge[1] + 2) : 0;
+        if (key !== runKey) {
+          if (runStart !== -1) {
+            const x = xs[ix]! + runDx * OUTLINE_Z_FIGHT_OFFSET;
+            const y = ys[iy]! + runDy * OUTLINE_Z_FIGHT_OFFSET;
+            collector.push(x, y, zs[runStart]!, x, y, zs[iz]!);
+          }
+          if (edge) {
+            runStart = iz;
+            runKey = key;
+            runDx = edge[0];
+            runDy = edge[1];
+          } else {
+            runStart = -1;
+            runKey = 0;
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Emit clean architectural outlines for a stepped pitched gable roof:
+ * draws the merged front/back stepped gable profiles, outer left/right eave lines,
+ * and top ridge lines—suppressing internal horizontal zebra-stripe lines across the slopes.
+ */
+export function appendPitchedRoofOutlines(
+  collector: number[],
+  boxes: readonly OutlineBox[],
+): void {
+  appendMergedBoxAssemblyOutlines(collector, boxes, {
+    includeConcave: true,
+    suppressZInterior: true,
+  });
+}
+
 function appendBoxEdgesToCollector(
   collector: number[],
-  geo: THREE.BoxGeometry,
   w: number,
   h: number,
   d: number,
@@ -40,16 +296,7 @@ function appendBoxEdgesToCollector(
   y: number,
   z: number,
 ): void {
-  const edges = new THREE.EdgesGeometry(geo, OUTLINE_EDGE_THRESHOLD_DEG);
-  const pos = edges.getAttribute('position');
-  const sx = w > 1e-4 ? 1 + (OUTLINE_Z_FIGHT_OFFSET * 2) / w : 1;
-  const sy = h > 1e-4 ? 1 + (OUTLINE_Z_FIGHT_OFFSET * 2) / h : 1;
-  const sz = d > 1e-4 ? 1 + (OUTLINE_Z_FIGHT_OFFSET * 2) / d : 1;
-
-  for (let i = 0; i < pos.count; i++) {
-    collector.push(pos.getX(i) * sx + x, pos.getY(i) * sy + y, pos.getZ(i) * sz + z);
-  }
-  edges.dispose();
+  appendMergedBoxAssemblyOutlines(collector, [{ x, y, z, w, h, d }]);
 }
 
 /**
@@ -100,9 +347,11 @@ export function addBox(
   }
   parent.add(mesh);
 
-  if (opts.outline) {
+  if (opts.outlineAssembly) {
+    opts.outlineAssembly.push({ x, y, z, w, h, d });
+  } else if (opts.outline) {
     if (opts.outlineCollector) {
-      appendBoxEdgesToCollector(opts.outlineCollector, geo, w, h, d, x, y, z);
+      appendBoxEdgesToCollector(opts.outlineCollector, w, h, d, x, y, z);
     } else {
       const edges = new THREE.EdgesGeometry(geo, OUTLINE_EDGE_THRESHOLD_DEG);
       const sx = w > 1e-4 ? 1 + (OUTLINE_Z_FIGHT_OFFSET * 2) / w : 1;
@@ -123,6 +372,8 @@ export interface FramedWindowOptions {
   readonly sillColor?: number;
   readonly frameColor?: number;
   readonly lintelColor?: number;
+  readonly glassColor?: number;
+  readonly shutterColor?: number;
   readonly mullion?: boolean;
   readonly flowerBox?: boolean;
 }
@@ -146,13 +397,15 @@ export function addFramedWindow(
     typeof sillOrOpts === 'number' ? { sillColor: sillOrOpts } : sillOrOpts;
   const frameColor = opts.frameColor ?? RENDERER_PALETTE.windowFrame;
   const sillColor = opts.sillColor ?? RENDERER_PALETTE.windowSill;
+  const glassColor = opts.glassColor ?? RENDERER_PALETTE.windowGlass;
   const lintelColor = opts.lintelColor;
+  const shutterColor = opts.shutterColor;
   const mullion = opts.mullion ?? true;
 
   const frameThick = 0.055;
   const frameDepth = 0.095;
   const glassDepth = 0.04;
-  const sillDepth = 0.13;
+  const sillDepth = 0.14;
   const out = 0.025 * facingSign;
   const glassOffset = -0.005 * facingSign;
   const halfW = width / 2;
@@ -160,10 +413,21 @@ export function addFramedWindow(
 
   if (axis === 'z') {
     // Recessed glass pane
-    addBox(parent, width, height, glassDepth, x, y, z + glassOffset, RENDERER_PALETTE.windowGlass, {
+    addBox(parent, width, height, glassDepth, x, y, z + glassOffset, glassColor, {
       castShadow: false,
-      roughness: 0.68,
+      roughness: 0.62,
     });
+    // Optional flanking wooden shutters
+    if (shutterColor !== undefined) {
+      const sw = 0.13;
+      const sx = halfW + frameThick + sw / 2 + 0.01;
+      addBox(parent, sw, height + frameThick * 1.6, 0.055, x - sx, y, z + 0.028 * facingSign, shutterColor, {
+        castShadow: false,
+      });
+      addBox(parent, sw, height + frameThick * 1.6, 0.055, x + sx, y, z + 0.028 * facingSign, shutterColor, {
+        castShadow: false,
+      });
+    }
     // 4-sided raised outer frame creating a real recess around the glass
     addBox(parent, frameThick, height + frameThick * 2, frameDepth, x - halfW - frameThick / 2, y, z + out, frameColor, {
       castShadow: false,
@@ -203,10 +467,20 @@ export function addFramedWindow(
     }
   } else {
     // Recessed glass pane
-    addBox(parent, glassDepth, height, width, x + glassOffset, y, z, RENDERER_PALETTE.windowGlass, {
+    addBox(parent, glassDepth, height, width, x + glassOffset, y, z, glassColor, {
       castShadow: false,
-      roughness: 0.68,
+      roughness: 0.62,
     });
+    if (shutterColor !== undefined) {
+      const sw = 0.13;
+      const sz = halfW + frameThick + sw / 2 + 0.01;
+      addBox(parent, 0.055, height + frameThick * 1.6, sw, x + 0.028 * facingSign, y, z - sz, shutterColor, {
+        castShadow: false,
+      });
+      addBox(parent, 0.055, height + frameThick * 1.6, sw, x + 0.028 * facingSign, y, z + sz, shutterColor, {
+        castShadow: false,
+      });
+    }
     // 4-sided raised outer frame
     addBox(parent, frameDepth, height + frameThick * 2, frameThick, x + out, y, z - halfW - frameThick / 2, frameColor, {
       castShadow: false,

@@ -7,7 +7,9 @@ import {
 } from './config.ts';
 import {
   addBox,
+  appendMergedBoxAssemblyOutlines,
   createBatchedOutlineSegments,
+  createOutlineAssembly,
   createOutlineCollector,
 } from './assets/voxelPrimitives.ts';
 
@@ -136,7 +138,7 @@ function addVoxelTree(parent: THREE.Group, outlines: number[], spec: VoxelTreeSp
   const c1 = LEAF_TONES[(spec.toneShift + 1) % 3]!;
   const c2 = LEAF_TONES[(spec.toneShift + 2) % 3]!;
 
-  // Short brown trunk (offset into group-local outlines by adding spec.x/spec.z manually via helper)
+  const canopyAssembly = createOutlineAssembly();
   const addLocalBox = (
     w: number,
     h: number,
@@ -145,35 +147,33 @@ function addVoxelTree(parent: THREE.Group, outlines: number[], spec: VoxelTreeSp
     ly: number,
     lz: number,
     color: number,
-    outline: boolean,
+    inAssembly: boolean,
     opts = FOLIAGE_OPTS,
   ) => {
     addBox(tree, w, h, d, lx, ly, lz, color, opts);
-    if (outline) {
-      const geo = new THREE.BoxGeometry(w, h, d);
-      const edges = new THREE.EdgesGeometry(geo, 30);
-      const pos = edges.getAttribute('position');
-      for (let i = 0; i < pos.count; i++) {
-        outlines.push(pos.getX(i) + spec.x + lx, pos.getY(i) + ly, pos.getZ(i) + spec.z + lz);
-      }
-      edges.dispose();
-      geo.dispose();
+    if (inAssembly) {
+      canopyAssembly.push({ x: spec.x + lx, y: ly, z: spec.z + lz, w, h, d });
     }
   };
 
-  addLocalBox(0.32 * s, th, 0.32 * s, 0, th / 2, 0, P.trunkWood, true, {
+  // Short brown trunk (standalone outline)
+  addBox(tree, 0.32 * s, th, 0.32 * s, 0, th / 2, 0, P.trunkWood, {
     roughness: 0.9,
     castShadow: true,
     receiveShadow: true,
   });
+  appendMergedBoxAssemblyOutlines(outlines, [
+    { x: spec.x, y: th / 2, z: spec.z, w: 0.32 * s, h: th, d: 0.32 * s },
+  ]);
 
-  // 5 stacked chunky box layers forming an irregular voxel canopy
+  // 5 stacked chunky box layers forming an irregular voxel canopy (merged exterior outline)
   const baseY = th;
-  addLocalBox(1.12 * s, 0.32 * s, 1.08 * s, 0, baseY + 0.12 * s, 0, c1, false);
+  addLocalBox(1.12 * s, 0.32 * s, 1.08 * s, 0, baseY + 0.12 * s, 0, c1, true);
   addLocalBox(1.44 * s, 0.42 * s, 1.4 * s, 0.03 * s, baseY + 0.45 * s, -0.02 * s, c0, true);
   addLocalBox(1.36 * s, 0.4 * s, 1.44 * s, -0.03 * s, baseY + 0.82 * s, 0.02 * s, c2, true);
   addLocalBox(1.02 * s, 0.32 * s, 1.0 * s, 0.02 * s, baseY + 1.14 * s, 0, c0, true);
   addLocalBox(0.62 * s, 0.22 * s, 0.62 * s, 0, baseY + 1.38 * s, 0, c2, true);
+  appendMergedBoxAssemblyOutlines(outlines, canopyAssembly, { includeConcave: false });
 }
 
 /** Smaller stacked-box voxel bush / shrub for border clusters. */
@@ -232,15 +232,22 @@ function addVoxelHedge(
     P.hedgeTop,
     FOLIAGE_OPTS,
   );
-  // Crisp outer outline on hedge body
-  const geo = new THREE.BoxGeometry(width, height * 0.62, depth);
-  const edges = new THREE.EdgesGeometry(geo, 30);
-  const pos = edges.getAttribute('position');
-  for (let i = 0; i < pos.count; i++) {
-    outlines.push(pos.getX(i) + x, pos.getY(i) + height * 0.31, pos.getZ(i) + z);
-  }
-  edges.dispose();
-  geo.dispose();
+  // Merged outer outline on hedge body + top cap
+  appendMergedBoxAssemblyOutlines(
+    outlines,
+    [
+      { x, y: height * 0.31, z, w: width, h: height * 0.62, d: depth },
+      {
+        x,
+        y: height * 0.79,
+        z,
+        w: Math.max(width - 0.08, 0.2),
+        h: height * 0.42,
+        d: Math.max(depth - 0.08, 0.2),
+      },
+    ],
+    { includeConcave: false },
+  );
 }
 
 /**
@@ -266,14 +273,7 @@ function addFlowerBed(
     castShadow: true,
     receiveShadow: true,
   });
-  const geo = new THREE.BoxGeometry(width, 0.22, depth);
-  const edges = new THREE.EdgesGeometry(geo, 30);
-  const pos = edges.getAttribute('position');
-  for (let i = 0; i < pos.count; i++) {
-    outlines.push(pos.getX(i) + x, pos.getY(i) + 0.11, pos.getZ(i) + z);
-  }
-  edges.dispose();
-  geo.dispose();
+  appendMergedBoxAssemblyOutlines(outlines, [{ x, y: 0.11, z, w: width, h: 0.22, d: depth }]);
 
   addBox(bed, width - 0.14, 0.08, depth - 0.14, 0, 0.2, 0, P.planterSoil, {
     roughness: 0.95,

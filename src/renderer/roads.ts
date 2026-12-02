@@ -1,19 +1,20 @@
 import * as THREE from 'three';
 import type { RoutedRoad } from '../core/routing/index.ts';
+import { RENDERER_PALETTE } from './config.ts';
 
-const ROAD_WIDTH = 1.15;
-const CURB_WIDTH = 1.45;
-const ASPHALT_COLOR = 0x7e7b75;
-const CURB_COLOR = 0xd6cfc2;
-const MARKING_COLOR = 0xf4f1ea;
+const ROAD_WIDTH = 1.16;
+const CURB_WIDTH = 1.52;
+const ASPHALT_COLOR = RENDERER_PALETTE.roadAsphalt;
+const CURB_COLOR = RENDERER_PALETTE.roadCurb;
+const MARKING_COLOR = RENDERER_PALETTE.roadMarking;
 
 /** Build physical asphalt, stone curbs, and dashed centerlines for a routed 2D road. */
 export function createRoadGroup(road: RoutedRoad): THREE.Group {
   const group = new THREE.Group();
   group.name = `edge_${road.edgeId}`;
 
-  const curbMat = new THREE.MeshStandardMaterial({ color: CURB_COLOR, roughness: 0.9 });
-  const asphaltMat = new THREE.MeshStandardMaterial({ color: ASPHALT_COLOR, roughness: 0.92 });
+  const curbMat = new THREE.MeshStandardMaterial({ color: CURB_COLOR, roughness: 0.85, metalness: 0.02 });
+  const asphaltMat = new THREE.MeshStandardMaterial({ color: ASPHALT_COLOR, roughness: 0.9, metalness: 0.02 });
   const markingMat = new THREE.MeshBasicMaterial({ color: MARKING_COLOR });
 
   for (let i = 0; i < road.points.length - 1; i++) {
