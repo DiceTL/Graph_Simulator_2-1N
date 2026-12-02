@@ -1,5 +1,13 @@
 export type NeighborOrder = 'creation' | 'label';
 
+/**
+ * Eight discrete building orientations in degrees (ADR-011).
+ * Arbitrary continuous rotations are forbidden.
+ */
+export const DISCRETE_ORIENTATIONS = [0, 45, 90, 135, 180, 225, 270, 315] as const;
+
+export type BuildingOrientation = (typeof DISCRETE_ORIENTATIONS)[number];
+
 export interface GraphSettings {
   readonly directed: boolean;
   readonly weighted: boolean;
@@ -22,6 +30,7 @@ export interface Vertex {
   readonly createdAtSeq: number;
   readonly position: Point2D;
   readonly buildingStyleId: string;
+  readonly orientation: BuildingOrientation;
 }
 
 export interface Edge {
@@ -47,7 +56,8 @@ export type GraphErrorCode =
   | 'INVALID_LABEL'
   | 'DUPLICATE_LABEL'
   | 'INVALID_WEIGHT'
-  | 'INVALID_POSITION';
+  | 'INVALID_POSITION'
+  | 'INVALID_ORIENTATION';
 
 export type GraphResult<T = void> =
   | { readonly ok: true; readonly graph: GraphData; readonly value: T }

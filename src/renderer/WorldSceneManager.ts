@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { GraphData } from '../core/graph/index.ts';
-import { routeAllRoads } from '../core/routing/index.ts';
+import { computeRoadNetwork } from '../core/routing/index.ts';
 import { AssetRegistry, createBuildingGroup, defaultAssetRegistry } from './buildings.ts';
 import {
   FixedDioramaCameraController,
@@ -309,12 +309,13 @@ export class WorldSceneManager {
     if (this.prototypeActive) return;
     this.clearWorldGroup();
 
-    const routes = routeAllRoads(graph);
+    const network = computeRoadNetwork(graph);
     this.worldGroup.add(
-      createRoadNetworkGroup(routes, {
+      createRoadNetworkGroup(network.routes, {
         directed: graph.settings.directed,
         weighted: graph.settings.weighted,
         vertices: graph.vertices,
+        forecourts: network.forecourts,
       }),
     );
 

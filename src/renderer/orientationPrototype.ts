@@ -317,6 +317,7 @@ export function createOrientationPrototypeGroup(
       createdAtSeq: i + 1,
       position: spec.position,
       buildingStyleId: spec.styleId,
+      orientation: spec.orientation,
     };
     root.add(createBuildingGroup(vertex, registry, spec.orientation));
 

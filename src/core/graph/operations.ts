@@ -1,17 +1,27 @@
 import { seqToDefaultLabel, validateVertexLabel } from './labels.ts';
-import type {
-  Edge,
-  GraphData,
-  GraphErrorCode,
-  GraphResult,
-  GraphSettings,
-  Point2D,
-  Vertex,
+import {
+  DISCRETE_ORIENTATIONS,
+  type BuildingOrientation,
+  type Edge,
+  type GraphData,
+  type GraphErrorCode,
+  type GraphResult,
+  type GraphSettings,
+  type Point2D,
+  type Vertex,
 } from './types.ts';
 
 export const DEFAULT_BUILDING_STYLE_ID = 'cottage_terracotta';
+export const DEFAULT_BUILDING_ORIENTATION: BuildingOrientation = 0;
 export const MIN_EDGE_WEIGHT = 1;
 export const MAX_EDGE_WEIGHT = 99;
+
+export function isValidOrientation(value: number): value is BuildingOrientation {
+  return (
+    Number.isFinite(value) &&
+    (DISCRETE_ORIENTATIONS as readonly number[]).includes(value)
+  );
+}
 
 function fail<T = void>(code: GraphErrorCode, message: string): GraphResult<T> {
   return { ok: false, code, message };
@@ -46,12 +56,21 @@ export interface AddVertexInput {
   readonly position: Point2D;
   readonly buildingStyleId?: string;
   readonly label?: string;
+  readonly orientation?: BuildingOrientation;
 }
 
 /** Add a new vertex with a stable internal ID and non-recycled monotonic sequence/label. */
 export function addVertex(graph: GraphData, input: AddVertexInput): GraphResult<Vertex> {
   if (!isValidPosition(input.position)) {
     return fail('INVALID_POSITION', 'Vertex position must have finite x and y coordinates.');
+  }
+
+  const orientation = input.orientation ?? DEFAULT_BUILDING_ORIENTATION;
+  if (!isValidOrientation(orientation)) {
+    return fail(
+      'INVALID_ORIENTATION',
+      `Vertex orientation must be one of: ${DISCRETE_ORIENTATIONS.join(', ')}.`,
+    );
   }
 
   let seq = graph.counters.nextVertexSeq;
@@ -80,6 +99,7 @@ export function addVertex(graph: GraphData, input: AddVertexInput): GraphResult<
     createdAtSeq: seq,
     position: { x: input.position.x, y: input.position.y },
     buildingStyleId: input.buildingStyleId ?? DEFAULT_BUILDING_STYLE_ID,
+    orientation,
   };
 
   return {
@@ -149,6 +169,39 @@ export function moveVertex(graph: GraphData, vertexId: string, position: Point2D
   const updated: Vertex = {
     ...target,
     position: { x: position.x, y: position.y },
+  };
+
+  return {
+    ok: true,
+    value: updated,
+    graph: {
+      ...graph,
+      vertices: graph.vertices.map((v) => (v.id === vertexId ? updated : v)),
+    },
+  };
+}
+
+/** Rotate a vertex to one of the 8 discrete orientations without altering ID, label, or connectivity. */
+export function rotateVertex(
+  graph: GraphData,
+  vertexId: string,
+  orientation: BuildingOrientation,
+): GraphResult<Vertex> {
+  if (!isValidOrientation(orientation)) {
+    return fail(
+      'INVALID_ORIENTATION',
+      `Vertex orientation must be one of: ${DISCRETE_ORIENTATIONS.join(', ')}.`,
+    );
+  }
+
+  const target = graph.vertices.find((v) => v.id === vertexId);
+  if (!target) {
+    return fail('VERTEX_NOT_FOUND', `Vertex "${vertexId}" does not exist.`);
+  }
+
+  const updated: Vertex = {
+    ...target,
+    orientation,
   };
 
   return {
@@ -291,6 +344,10 @@ export function validateGraphInvariants(graph: GraphData): { readonly ok: true }
 
     if (!isValidPosition(v.position)) {
       errors.push(`Vertex "${v.id}" has non-finite position.`);
+    }
+
+    if (!isValidOrientation(v.orientation)) {
+      errors.push(`Vertex "${v.id}" has invalid orientation ${String(v.orientation)}.`);
     }
 
     const trimmed = v.label.trim();

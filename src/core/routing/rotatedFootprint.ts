@@ -1,4 +1,4 @@
-import type { Point2D } from '../graph/index.ts';
+import { DISCRETE_ORIENTATIONS, type BuildingOrientation, type Point2D } from '../graph/index.ts';
 import type { GridCell } from './roadRouter.ts';
 import { ROAD_GRID_CELL_SIZE } from './roadRouter.ts';
 import {
@@ -7,13 +7,8 @@ import {
   type BuildableAreaDimensions,
 } from './simpleRouter.ts';
 
-/**
- * Eight discrete building orientations in degrees (ADR-011).
- * Arbitrary continuous rotations are forbidden.
- */
-export const DISCRETE_ORIENTATIONS = [0, 45, 90, 135, 180, 225, 270, 315] as const;
-
-export type DiscreteOrientation = (typeof DISCRETE_ORIENTATIONS)[number];
+export { DISCRETE_ORIENTATIONS };
+export type DiscreteOrientation = BuildingOrientation;
 
 export type LocalAccessSide = 'front' | 'right' | 'back' | 'left';
 

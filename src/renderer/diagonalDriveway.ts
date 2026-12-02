@@ -100,7 +100,7 @@ function addBoxMesh(
   return mesh;
 }
 
-function cornerBitFor(sx: -1 | 1, sz: -1 | 1): number {
+export function cornerBitFor(sx: -1 | 1, sz: -1 | 1): number {
   if (sx === -1 && sz === -1) return DIAG_CORNER_NW;
   if (sx === 1 && sz === -1) return DIAG_CORNER_NE;
   if (sx === 1 && sz === 1) return DIAG_CORNER_SE;
@@ -112,7 +112,7 @@ function cornerBitFor(sx: -1 | 1, sz: -1 | 1): number {
  * For each corner `(sx, sz)` receiving a diagonal driveway, omits the corner curb post and
  * replaces adjacent unconnected straight curbs with exact 22.5° miter-trimmed trapezoids.
  */
-function renderIntegratedRoadTile(
+export function renderIntegratedRoadTile(
   group: THREE.Group,
   gx: number,
   gz: number,
@@ -289,7 +289,7 @@ function renderIntegratedRoadTile(
  * Render a flush beveled/mitered diagonal driveway transition from a rotated 3.0x3.0 plinth
  * into its receiving orthogonal road tile corner, with a subtle stone threshold apron and zero Z-fighting.
  */
-function renderDiagonalDriveway(
+export function renderDiagonalDriveway(
   group: THREE.Group,
   spec: DiagonalDrivewaySpec,
   mats: RoadMaterials,
@@ -415,7 +415,7 @@ function renderDiagonalDriveway(
  * Render a cardinal entrance threshold + short asphalt/curb stub connecting a `3.0x3.0` plinth
  * to its orthogonal receiving cell without overlapping the tile itself.
  */
-function renderCardinalThresholdStub(
+export function renderCardinalThresholdStub(
   group: THREE.Group,
   spec: CardinalThresholdSpec,
   mats: RoadMaterials,
@@ -427,10 +427,27 @@ function renderCardinalThresholdStub(
     (tileCenter.x - anchor.x) * normal.x +
     (tileCenter.z - anchor.z) * normal.z -
     HALF_CELL;
-  if (tileEdgeDist <= 0.01) return;
+  const angle = Math.atan2(normal.x, normal.z);
+
+  if (tileEdgeDist <= 0.01) {
+    // Tile meets plinth flush at 1.5: render subtle 0.09 stone threshold strip just above asphalt (0.060 < Y_MARKING).
+    const stripHeight = Y_ASPHALT_HEIGHT + 0.005;
+    addBoxMesh(
+      group,
+      ROAD_WIDTH,
+      stripHeight,
+      0.09,
+      anchor.x + normal.x * 0.045,
+      stripHeight / 2,
+      anchor.z + normal.z * 0.045,
+      thresholdMat,
+      angle,
+      'cardinal_threshold_apron',
+    );
+    return;
+  }
 
   const thresholdLen = Math.min(0.09, tileEdgeDist);
-  const angle = Math.atan2(normal.x, normal.z);
   addBoxMesh(
     group,
     ROAD_WIDTH + CURB_THICK * 2,

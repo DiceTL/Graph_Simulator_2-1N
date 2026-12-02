@@ -18,7 +18,7 @@ const VERTEX_LABEL_CLEARANCE_Y = 0.72;
 export function createBuildingGroup(
   vertex: Vertex,
   registry: AssetRegistry = defaultAssetRegistry,
-  orientation: DiscreteOrientation = 0,
+  orientation: DiscreteOrientation = vertex.orientation ?? 0,
 ): THREE.Group {
   const root = new THREE.Group();
   root.name = `vertex_${vertex.id}`;

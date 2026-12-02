@@ -3,6 +3,7 @@ import {
   addEdge,
   addVertex,
   createEmptyGraph,
+  DISCRETE_ORIENTATIONS,
   getCanonicalEdges,
   getCanonicalVertices,
   getEffectiveWeight,
@@ -12,9 +13,11 @@ import {
   removeEdge,
   removeVertex,
   renameVertex,
+  rotateVertex,
   seqToDefaultLabel,
   updateEdgeWeight,
   validateGraphInvariants,
+  type BuildingOrientation,
   type GraphData,
   type GraphResult,
 } from '../../src/core/graph/index.ts';
@@ -244,6 +247,70 @@ describe('Deterministic ordering & invariant validator', () => {
       ],
     };
     const check = validateGraphInvariants(malformed);
+    expect(check.ok).toBe(false);
+  });
+});
+
+describe('Discrete vertex orientations and rotateVertex (T1.3b)', () => {
+  it('defaults new vertices to orientation 0 and supports valid discrete orientations', () => {
+    const g = createEmptyGraph();
+    const a = unwrap(addVertex(g, { position: { x: 0, y: 0 } }));
+    expect(a.value.orientation).toBe(0);
+
+    const b = unwrap(addVertex(a.graph, { position: { x: 6, y: 0 }, orientation: 135 }));
+    expect(b.value.orientation).toBe(135);
+
+    expect(
+      addVertex(b.graph, { position: { x: 10, y: 0 }, orientation: 22.5 as BuildingOrientation }),
+    ).toMatchObject({ ok: false, code: 'INVALID_ORIENTATION' });
+  });
+
+  it('rotates across all 8 ADR-011 orientations without altering ID, label, position, style, edges, or weights', () => {
+    let g = createEmptyGraph({ directed: true, weighted: true });
+    const a = unwrap(
+      addVertex(g, { position: { x: -4, y: 2 }, buildingStyleId: 'timber_house', label: 'Hub' }),
+    );
+    const b = unwrap(addVertex(a.graph, { position: { x: 6, y: 2 }, buildingStyleId: 'bakery_shop' }));
+    const e1 = unwrap(addEdge(b.graph, { sourceId: a.value.id, targetId: b.value.id, weight: 17 }));
+    const e2 = unwrap(addEdge(e1.graph, { sourceId: b.value.id, targetId: a.value.id, weight: 23 }));
+    g = e2.graph;
+
+    for (const deg of DISCRETE_ORIENTATIONS) {
+      const rotated = unwrap(rotateVertex(g, a.value.id, deg));
+      expect(rotated.value.orientation).toBe(deg);
+      expect(rotated.value.id).toBe(a.value.id);
+      expect(rotated.value.label).toBe('Hub');
+      expect(rotated.value.createdAtSeq).toBe(a.value.createdAtSeq);
+      expect(rotated.value.position).toEqual({ x: -4, y: 2 });
+      expect(rotated.value.buildingStyleId).toBe('timber_house');
+      expect(rotated.graph.edges).toEqual(g.edges);
+      expect(rotated.graph.counters).toEqual(g.counters);
+      expect(validateGraphInvariants(rotated.graph)).toEqual({ ok: true });
+      g = rotated.graph;
+    }
+
+    expect(rotateVertex(g, a.value.id, 22.5 as BuildingOrientation)).toMatchObject({
+      ok: false,
+      code: 'INVALID_ORIENTATION',
+    });
+    expect(rotateVertex(g, a.value.id, 360 as BuildingOrientation)).toMatchObject({
+      ok: false,
+      code: 'INVALID_ORIENTATION',
+    });
+    expect(rotateVertex(g, 'v_missing', 90)).toMatchObject({
+      ok: false,
+      code: 'VERTEX_NOT_FOUND',
+    });
+  });
+
+  it('rejects invalid vertex orientation in validateGraphInvariants', () => {
+    const g = createEmptyGraph();
+    const a = unwrap(addVertex(g, { position: { x: 0, y: 0 } }));
+    const bad: GraphData = {
+      ...a.graph,
+      vertices: [{ ...a.value, orientation: 30 as BuildingOrientation }],
+    };
+    const check = validateGraphInvariants(bad);
     expect(check.ok).toBe(false);
   });
 });

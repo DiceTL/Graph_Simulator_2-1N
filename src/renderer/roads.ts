@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { Vertex } from '../core/graph/index.ts';
 import {
+  buildCellCrossingMap,
   BUILDING_HALF_FOOTPRINT,
   classifyRoadTile,
   DIR_BIT_E,
@@ -9,11 +10,19 @@ import {
   DIR_BIT_W,
   formatEdgeWeight,
   ROAD_GRID_CELL_SIZE,
+  type BuildingForecourt,
+  type CellCrossingInfo,
   type GridCell,
-  type RoadCrossing,
+  type RouteEndpointAccess,
   type RoutedRoad,
 } from '../core/routing/index.ts';
 import { RENDERER_PALETTE } from './config.ts';
+import {
+  cornerBitFor,
+  renderCardinalThresholdStub,
+  renderDiagonalDriveway,
+  renderIntegratedRoadTile,
+} from './diagonalDriveway.ts';
 
 /**
  * Strict vertical Y-layer offsets (ground = 0.000) to guarantee zero Z-fighting:
@@ -56,6 +65,7 @@ export interface RoadRenderOptions {
   readonly directed: boolean;
   readonly weighted: boolean;
   readonly vertices?: readonly Vertex[];
+  readonly forecourts?: readonly BuildingForecourt[];
 }
 
 export interface WeightSignPlacement {
@@ -91,7 +101,10 @@ function dirBitForDelta(dgx: number, dgz: number): number {
   return 0;
 }
 
-function buildTileConnections(routes: readonly RoutedRoad[]): TileConnections {
+function buildTileConnections(
+  routes: readonly RoutedRoad[],
+  forecourts: readonly BuildingForecourt[] = [],
+): TileConnections {
   const conns = new Map<string, number>();
   const addBit = (gx: number, gz: number, bit: number) => {
     const k = cellKey(gx, gz);
@@ -119,28 +132,102 @@ function buildTileConnections(routes: readonly RoutedRoad[]): TileConnections {
     }
   }
 
-  // Every building entrance port connects strictly northward (-Z = DIR_BIT_N) into the building's +Z front door.
+  // Open the tile side facing back into each building plinth for cardinal ports.
   for (const road of routes) {
     if (road.isFallback || road.gridCells.length === 0) continue;
     const first = road.gridCells[0]!;
     const last = road.gridCells[road.gridCells.length - 1]!;
-    addBit(first.gx, first.gz, DIR_BIT_N);
-    addBit(last.gx, last.gz, DIR_BIT_N);
+
+    if (road.startAccess) {
+      if (!road.startAccess.isDiagonal) {
+        const bit = dirBitForDelta(
+          -Math.round(road.startAccess.normal.x),
+          -Math.round(road.startAccess.normal.y),
+        );
+        if (bit) addBit(road.startAccess.portCell.gx, road.startAccess.portCell.gz, bit);
+      }
+    } else {
+      addBit(first.gx, first.gz, DIR_BIT_N);
+    }
+
+    if (road.endAccess) {
+      if (!road.endAccess.isDiagonal) {
+        const bit = dirBitForDelta(
+          -Math.round(road.endAccess.normal.x),
+          -Math.round(road.endAccess.normal.y),
+        );
+        if (bit) addBit(road.endAccess.portCell.gx, road.endAccess.portCell.gz, bit);
+      }
+    } else {
+      addBit(last.gx, last.gz, DIR_BIT_N);
+    }
+  }
+
+  // Merge adjacent cells within each cardinal forecourt into a unified paved apron.
+  for (const fc of forecourts) {
+    if (fc.isDiagonal || fc.cells.length === 0) continue;
+    const intoBuildingBit = dirBitForDelta(
+      -Math.round(fc.normal.x),
+      -Math.round(fc.normal.y),
+    );
+    for (const c of fc.cells) {
+      const k = cellKey(c.gx, c.gz);
+      if (!conns.has(k)) conns.set(k, 0);
+      if (intoBuildingBit) {
+        addBit(c.gx, c.gz, intoBuildingBit);
+      }
+    }
+    for (let i = 0; i < fc.cells.length; i++) {
+      for (let j = i + 1; j < fc.cells.length; j++) {
+        const a = fc.cells[i]!;
+        const b = fc.cells[j]!;
+        const dgx = b.gx - a.gx;
+        const dgz = b.gz - a.gz;
+        if (Math.abs(dgx) + Math.abs(dgz) === 1) {
+          const b1 = dirBitForDelta(dgx, dgz);
+          const b2 = dirBitForDelta(-dgx, -dgz);
+          if (b1 && b2) {
+            addBit(a.gx, a.gz, b1);
+            addBit(b.gx, b.gz, b2);
+          }
+        }
+      }
+    }
   }
 
   return conns;
 }
 
-function buildCrossingMap(routes: readonly RoutedRoad[]): Map<string, RoadCrossing> {
-  const map = new Map<string, RoadCrossing>();
+function buildCrossingMap(
+  routes: readonly RoutedRoad[],
+  forecourts: readonly BuildingForecourt[] = [],
+): Map<string, CellCrossingInfo> {
+  const map = buildCellCrossingMap(routes, forecourts);
+
+  // Preserve any explicit crossing metadata supplied directly on synthetic test routes.
   for (const r of routes) {
     for (const c of r.crossings) {
       const k = cellKey(c.cell.gx, c.cell.gz);
-      if (!map.has(k)) {
-        map.set(k, c);
+      const existing = map.get(k);
+      if (!existing) {
+        const upperAxis = c.upperEdgeIds?.includes(r.edgeId)
+          ? c.axis
+          : c.isUpper === false
+            ? (c.axis === 'ew' ? 'ns' : 'ew')
+            : c.axis;
+        const upperIds = new Set<string>(c.upperEdgeIds ?? (c.axis === upperAxis ? [r.edgeId] : [c.otherEdgeId]));
+        const lowerIds = new Set<string>(c.lowerEdgeIds ?? (c.axis === upperAxis ? [c.otherEdgeId] : [r.edgeId]));
+        map.set(k, {
+          cell: c.cell,
+          cellKey: k,
+          upperAxis,
+          upperEdgeIds: [...upperIds].sort(),
+          lowerEdgeIds: [...lowerIds].sort(),
+        });
       }
     }
   }
+
   return map;
 }
 
@@ -181,23 +268,188 @@ function addBox(
   return mesh;
 }
 
+function buildDiagonalCornerMaskMap(
+  routes: readonly RoutedRoad[],
+  forecourts: readonly BuildingForecourt[],
+): Map<string, number> {
+  const map = new Map<string, number>();
+  const addCorner = (access: RouteEndpointAccess | undefined) => {
+    if (!access || !access.isDiagonal || !access.receivingCorner) return;
+    const k = cellKey(access.portCell.gx, access.portCell.gz);
+    map.set(k, (map.get(k) ?? 0) | cornerBitFor(access.receivingCorner.sx, access.receivingCorner.sz));
+  };
+  for (const r of routes) {
+    if (r.isFallback) continue;
+    addCorner(r.startAccess);
+    addCorner(r.endAccess);
+  }
+  for (const fc of forecourts) {
+    if (!fc.isDiagonal || !fc.receivingCorner || fc.cells.length === 0) continue;
+    const cell = fc.cells[0]!;
+    const k = cellKey(cell.gx, cell.gz);
+    map.set(k, (map.get(k) ?? 0) | cornerBitFor(fc.receivingCorner.sx, fc.receivingCorner.sz));
+  }
+  return map;
+}
+
+export function buildForecourtInteriorCornerMap(
+  forecourts: readonly BuildingForecourt[],
+): Map<string, { readonly skipMask: number; readonly outerCurbMask: number }> {
+  const result = new Map<string, { skipMask: number; outerCurbMask: number }>();
+  for (const fc of forecourts) {
+    if (fc.isDiagonal || fc.cells.length <= 1) continue;
+    const cellSet = new Set(fc.cells.map((c) => cellKey(c.gx, c.gz)));
+    const nx = Math.round(fc.normal.x);
+    const nz = Math.round(fc.normal.y);
+    for (const c of fc.cells) {
+      const k = cellKey(c.gx, c.gz);
+      let skipMask = 0;
+      let outerCurbMask = 0;
+      for (const sx of [-1, 1] as const) {
+        for (const sz of [-1, 1] as const) {
+          const bit = cornerBitFor(sx, sz);
+          const hasX = cellSet.has(cellKey(c.gx + sx, c.gz));
+          const hasZ = cellSet.has(cellKey(c.gx, c.gz + sz));
+          if (hasX || hasZ) {
+            skipMask |= bit;
+            if (!hasX || !hasZ) {
+              // Keep outer perimeter curb continuous across unified forecourt seams,
+              // omitting building-facing seam posts symmetrically for all 4 cardinal normals.
+              if (hasX && !hasZ && sz !== -nz) {
+                outerCurbMask |= bit;
+              } else if (hasZ && !hasX && sx !== -nx) {
+                outerCurbMask |= bit;
+              }
+            }
+          }
+        }
+      }
+      result.set(k, { skipMask, outerCurbMask });
+    }
+  }
+  return result;
+}
+
+interface DeckTrim {
+  readonly trimNeg: boolean;
+  readonly trimPos: boolean;
+}
+
+function renderElevatedDeckSegment(
+  group: THREE.Group,
+  wx: number,
+  wz: number,
+  axis: 'ew' | 'ns',
+  mats: RoadMaterials,
+  name: string,
+  trim?: DeckTrim,
+): THREE.Mesh {
+  const deckY = Y_OVERPASS_DECK;
+  const railY = deckY + OVERPASS_THICK / 2 + 0.04;
+  const overpassMarkY = deckY + OVERPASS_THICK / 2 + MARKING_THICK / 2;
+  const startOff = -HALF_CELL + (trim?.trimNeg ? CURB_THICK : 0);
+  const endOff = HALF_CELL - (trim?.trimPos ? CURB_THICK : 0);
+  const deckLen = endOff - startOff;
+  const centerOff = (startOff + endOff) / 2;
+
+  if (axis === 'ew') {
+    const cx = wx + centerOff;
+    const deckMesh = addBox(group, deckLen, OVERPASS_THICK, ROAD_WIDTH, cx, deckY, wz, mats.overpass, 0, name);
+    addBox(group, deckLen, 0.08, CURB_THICK, cx, railY, wz - CURB_CENTER_OFFSET, mats.curb);
+    addBox(group, deckLen, 0.08, CURB_THICK, cx, railY, wz + CURB_CENTER_OFFSET, mats.curb);
+    addBox(group, Math.min(0.5, deckLen * 0.52), MARKING_THICK, DASH_WIDTH, cx, overpassMarkY, wz, mats.marking);
+    return deckMesh;
+  }
+
+  const cz = wz + centerOff;
+  const deckMesh = addBox(group, ROAD_WIDTH, OVERPASS_THICK, deckLen, wx, deckY, cz, mats.overpass, 0, name);
+  addBox(group, CURB_THICK, 0.08, deckLen, wx - CURB_CENTER_OFFSET, railY, cz, mats.curb);
+  addBox(group, CURB_THICK, 0.08, deckLen, wx + CURB_CENTER_OFFSET, railY, cz, mats.curb);
+  addBox(group, DASH_WIDTH, MARKING_THICK, Math.min(0.5, deckLen * 0.52), wx, overpassMarkY, cz, mats.marking);
+  return deckMesh;
+}
+
 /**
  * Render one exact 1.0 x 1.0 warm-town voxel road tile with strictly disjoint asphalt arms,
- * raised stone curb edges on unconnected sides + 4 corner blocks, and aligned centered lane stripes.
+ * raised stone curb edges on unconnected sides, aligned lane stripes, and overpass handling
+ * independent of `four_way` classification (fixing the T1.3 t_junction crossing defect).
  */
 function renderTile(
   group: THREE.Group,
   gx: number,
   gz: number,
   bitmask: number,
-  crossing: RoadCrossing | undefined,
+  crossing: CellCrossingInfo | undefined,
   mats: RoadMaterials,
+  diagCornerMask = 0,
+  forecourtCorners?: { readonly skipMask: number; readonly outerCurbMask: number },
+  deckTrim?: DeckTrim,
 ): void {
   const wx = gx * CELL;
   const wz = gz * CELL;
   const asphaltY = Y_ASPHALT_HEIGHT / 2;
   const curbY = Y_CURB_HEIGHT / 2;
   const markY = Y_MARKING;
+
+  // Non-connecting crossing: ALWAYS render lower axis at ground level and upper axis as a raised
+  // overpass deck, regardless of whether `bitmask` classifies as `four_way`, `t_junction`, etc.
+  if (crossing) {
+    const lowerAxis = crossing.upperAxis === 'ew' ? 'ns' : 'ew';
+    addBox(group, ROAD_WIDTH, Y_ASPHALT_HEIGHT, ROAD_WIDTH, wx, asphaltY, wz, mats.asphalt);
+
+    if (lowerAxis === 'ns') {
+      addBox(group, ROAD_WIDTH, Y_ASPHALT_HEIGHT, CURB_THICK, wx, asphaltY, wz - ARM_CENTER_OFFSET, mats.asphalt);
+      addBox(group, ROAD_WIDTH, Y_ASPHALT_HEIGHT, CURB_THICK, wx, asphaltY, wz + ARM_CENTER_OFFSET, mats.asphalt);
+      addBox(group, CURB_THICK, Y_CURB_HEIGHT, ROAD_WIDTH, wx + CURB_CENTER_OFFSET, curbY, wz, mats.curb);
+      addBox(group, CURB_THICK, Y_CURB_HEIGHT, ROAD_WIDTH, wx - CURB_CENTER_OFFSET, curbY, wz, mats.curb);
+      addBox(group, DASH_WIDTH, MARKING_THICK, 0.46, wx, markY, wz, mats.marking);
+    } else {
+      addBox(group, CURB_THICK, Y_ASPHALT_HEIGHT, ROAD_WIDTH, wx + ARM_CENTER_OFFSET, asphaltY, wz, mats.asphalt);
+      addBox(group, CURB_THICK, Y_ASPHALT_HEIGHT, ROAD_WIDTH, wx - ARM_CENTER_OFFSET, asphaltY, wz, mats.asphalt);
+      addBox(group, ROAD_WIDTH, Y_CURB_HEIGHT, CURB_THICK, wx, curbY, wz - CURB_CENTER_OFFSET, mats.curb);
+      addBox(group, ROAD_WIDTH, Y_CURB_HEIGHT, CURB_THICK, wx, curbY, wz + CURB_CENTER_OFFSET, mats.curb);
+      addBox(group, 0.46, MARKING_THICK, DASH_WIDTH, wx, markY, wz, mats.marking);
+    }
+
+    for (const sx of [-1, 1] as const) {
+      for (const sz of [-1, 1] as const) {
+        addBox(
+          group,
+          CURB_THICK,
+          Y_CURB_HEIGHT,
+          CURB_THICK,
+          wx + sx * CURB_CENTER_OFFSET,
+          curbY,
+          wz + sz * CURB_CENTER_OFFSET,
+          mats.curb,
+        );
+      }
+    }
+
+    const deckMesh = renderElevatedDeckSegment(
+      group,
+      wx,
+      wz,
+      crossing.upperAxis,
+      mats,
+      'road_overpass_deck',
+      deckTrim,
+    );
+    deckMesh.userData = {
+      crossing: {
+        cellKey: crossing.cellKey,
+        upperAxis: crossing.upperAxis,
+        upperEdgeIds: crossing.upperEdgeIds,
+        lowerEdgeIds: crossing.lowerEdgeIds,
+      },
+    };
+    return;
+  }
+
+  if (diagCornerMask !== 0) {
+    renderIntegratedRoadTile(group, gx, gz, bitmask, diagCornerMask, mats);
+    return;
+  }
 
   const hasN = (bitmask & DIR_BIT_N) !== 0;
   const hasE = (bitmask & DIR_BIT_E) !== 0;
@@ -232,19 +484,34 @@ function renderTile(
     addBox(group, CURB_THICK, Y_CURB_HEIGHT, ROAD_WIDTH, wx - CURB_CENTER_OFFSET, curbY, wz, mats.curb);
   }
 
-  // 3. Four 0.12 x 0.12 raised stone corner curb blocks (always disjoint from arms and side curbs)
+  // 3. Four 0.12 x 0.12 corner blocks (asphalt inside unified forecourts; raised curbs elsewhere)
   for (const sx of [-1, 1] as const) {
     for (const sz of [-1, 1] as const) {
-      addBox(
-        group,
-        CURB_THICK,
-        Y_CURB_HEIGHT,
-        CURB_THICK,
-        wx + sx * CURB_CENTER_OFFSET,
-        curbY,
-        wz + sz * CURB_CENTER_OFFSET,
-        mats.curb,
-      );
+      const bit = cornerBitFor(sx, sz);
+      const isForecourtInterior = forecourtCorners && (forecourtCorners.skipMask & bit) !== 0;
+      if (isForecourtInterior && !(forecourtCorners.outerCurbMask & bit)) {
+        addBox(
+          group,
+          CURB_THICK,
+          Y_ASPHALT_HEIGHT,
+          CURB_THICK,
+          wx + sx * CURB_CENTER_OFFSET,
+          asphaltY,
+          wz + sz * CURB_CENTER_OFFSET,
+          mats.asphalt,
+        );
+      } else {
+        addBox(
+          group,
+          CURB_THICK,
+          Y_CURB_HEIGHT,
+          CURB_THICK,
+          wx + sx * CURB_CENTER_OFFSET,
+          curbY,
+          wz + sz * CURB_CENTER_OFFSET,
+          mats.curb,
+        );
+      }
     }
   }
 
@@ -258,7 +525,6 @@ function renderTile(
       addBox(group, 0.46, MARKING_THICK, DASH_WIDTH, wx, markY, wz, mats.marking);
     }
   } else if (kind === 'corner' || kind === 't_junction') {
-    // Center join square + non-overlapping half-ticks along each connected arm
     addBox(group, DASH_WIDTH, MARKING_THICK, DASH_WIDTH, wx, markY, wz, mats.marking);
     const tickLen = 0.22;
     const tickOffset = DASH_WIDTH / 2 + tickLen / 2;
@@ -267,32 +533,13 @@ function renderTile(
     if (hasE) addBox(group, tickLen, MARKING_THICK, DASH_WIDTH, wx + tickOffset, markY, wz, mats.marking);
     if (hasW) addBox(group, tickLen, MARKING_THICK, DASH_WIDTH, wx - tickOffset, markY, wz, mats.marking);
   } else if (kind === 'four_way') {
-    if (crossing) {
-      // Non-connecting crossing: render upper axis as a raised miniature overpass bridge
-      const deckY = Y_OVERPASS_DECK;
-      const railY = deckY + OVERPASS_THICK / 2 + 0.04;
-      const overpassMarkY = deckY + OVERPASS_THICK / 2 + MARKING_THICK / 2;
-      if (crossing.axis === 'ew') {
-        addBox(group, CELL + 0.16, OVERPASS_THICK, ROAD_WIDTH, wx, deckY, wz, mats.overpass, 0, 'road_overpass_deck');
-        addBox(group, CELL + 0.16, 0.08, 0.09, wx, railY, wz - HALF_ROAD - 0.045, mats.curb);
-        addBox(group, CELL + 0.16, 0.08, 0.09, wx, railY, wz + HALF_ROAD + 0.045, mats.curb);
-        addBox(group, 0.5, MARKING_THICK, DASH_WIDTH, wx, overpassMarkY, wz, mats.marking);
-      } else {
-        addBox(group, ROAD_WIDTH, OVERPASS_THICK, CELL + 0.16, wx, deckY, wz, mats.overpass, 0, 'road_overpass_deck');
-        addBox(group, 0.09, 0.08, CELL + 0.16, wx - HALF_ROAD - 0.045, railY, wz, mats.curb);
-        addBox(group, 0.09, 0.08, CELL + 0.16, wx + HALF_ROAD + 0.045, railY, wz, mats.curb);
-        addBox(group, DASH_WIDTH, MARKING_THICK, 0.5, wx, overpassMarkY, wz, mats.marking);
-      }
-    } else {
-      // Shared-vertex 4-way intersection overlay at strictly higher Y layer
-      const tickLen = 0.2;
-      const tickOffset = 0.18;
-      addBox(group, 0.18, OVERLAY_THICK, 0.18, wx, Y_CROSSING_OVERLAY, wz, mats.overlay);
-      addBox(group, DASH_WIDTH, OVERLAY_THICK, tickLen, wx, Y_CROSSING_OVERLAY, wz - tickOffset - tickLen / 2, mats.overlay);
-      addBox(group, DASH_WIDTH, OVERLAY_THICK, tickLen, wx, Y_CROSSING_OVERLAY, wz + tickOffset + tickLen / 2, mats.overlay);
-      addBox(group, tickLen, OVERLAY_THICK, DASH_WIDTH, wx + tickOffset + tickLen / 2, Y_CROSSING_OVERLAY, wz, mats.overlay);
-      addBox(group, tickLen, OVERLAY_THICK, DASH_WIDTH, wx - tickOffset - tickLen / 2, Y_CROSSING_OVERLAY, wz, mats.overlay);
-    }
+    const tickLen = 0.2;
+    const tickOffset = 0.18;
+    addBox(group, 0.18, OVERLAY_THICK, 0.18, wx, Y_CROSSING_OVERLAY, wz, mats.overlay);
+    addBox(group, DASH_WIDTH, OVERLAY_THICK, tickLen, wx, Y_CROSSING_OVERLAY, wz - tickOffset - tickLen / 2, mats.overlay);
+    addBox(group, DASH_WIDTH, OVERLAY_THICK, tickLen, wx, Y_CROSSING_OVERLAY, wz + tickOffset + tickLen / 2, mats.overlay);
+    addBox(group, tickLen, OVERLAY_THICK, DASH_WIDTH, wx + tickOffset + tickLen / 2, Y_CROSSING_OVERLAY, wz, mats.overlay);
+    addBox(group, tickLen, OVERLAY_THICK, DASH_WIDTH, wx - tickOffset - tickLen / 2, Y_CROSSING_OVERLAY, wz, mats.overlay);
   }
 }
 
@@ -554,7 +801,7 @@ function buildTileEdgeCounts(routes: readonly RoutedRoad[]): Map<string, number>
 function buildPortAndJunctionKeys(
   routes: readonly RoutedRoad[],
   tileConns: TileConnections,
-  crossingMap: Map<string, RoadCrossing>,
+  crossingMap: Map<string, CellCrossingInfo>,
 ): Set<string> {
   const blocked = new Set<string>();
   for (const road of routes) {
@@ -904,6 +1151,260 @@ function renderSignpost(group: THREE.Group, placement: WeightSignPlacement): voi
   signGroup.add(sprite);
 }
 
+function createRampGeometry(
+  width: number,
+  length: number,
+  yStartBot: number,
+  yStartTop: number,
+  yEndBot: number,
+  yEndTop: number,
+): THREE.ExtrudeGeometry {
+  const halfLen = length / 2;
+  const shape = new THREE.Shape();
+  shape.moveTo(-halfLen, yStartBot);
+  shape.lineTo(halfLen, yEndBot);
+  shape.lineTo(halfLen, yEndTop);
+  shape.lineTo(-halfLen, yStartTop);
+  shape.closePath();
+
+  const geom = new THREE.ExtrudeGeometry(shape, { depth: width, bevelEnabled: false });
+  geom.translate(0, 0, -width / 2);
+  // Maps shape +X (high end) -> +Z, extrude +Z -> -X, keeping +Y up.
+  geom.rotateY(-Math.PI / 2);
+  return geom;
+}
+
+export interface OverpassRampSpec {
+  readonly approachCell: GridCell;
+  readonly crossingCell: GridCell;
+  readonly axis: 'ew' | 'ns';
+  /** Unit direction climbing from approachCell into crossingCell. */
+  readonly dirX: number;
+  readonly dirZ: number;
+  /** 'full' spans the entire straight approach tile; 'compact' spans strictly across the 0.24 boundary outside [-0.38, +0.38]. */
+  readonly kind: 'full' | 'compact';
+}
+
+export interface OverpassLayoutPlan {
+  readonly elevatedSpans: ReadonlyMap<string, 'ew' | 'ns'>;
+  readonly ramps: readonly OverpassRampSpec[];
+  readonly deckTrims: ReadonlyMap<string, DeckTrim>;
+  readonly suppressedGroundTiles: ReadonlySet<string>;
+}
+
+function planOverpassStructures(
+  routes: readonly RoutedRoad[],
+  tileConns: TileConnections,
+  crossingMap: ReadonlyMap<string, CellCrossingInfo>,
+  forecourts: readonly BuildingForecourt[],
+): OverpassLayoutPlan {
+  const expectedStraightMask = (axis: 'ew' | 'ns'): number =>
+    axis === 'ew' ? DIR_BIT_E | DIR_BIT_W : DIR_BIT_N | DIR_BIT_S;
+
+  const forecourtCells = new Set<string>();
+  for (const fc of forecourts) {
+    for (const c of fc.cells) forecourtCells.add(cellKey(c.gx, c.gz));
+  }
+  for (const r of routes) {
+    if (r.isFallback) continue;
+    if (r.startAccess) forecourtCells.add(cellKey(r.startAccess.portCell.gx, r.startAccess.portCell.gz));
+    if (r.endAccess) forecourtCells.add(cellKey(r.endAccess.portCell.gx, r.endAccess.portCell.gz));
+  }
+
+  // 1. Promote straight non-crossing tiles bridging a 1-tile gap between two same-axis crossings
+  //    into continuous elevated bridge deck spans (eliminating opposing scissor ramps).
+  const elevatedSpans = new Map<string, 'ew' | 'ns'>();
+  const suppressedGroundTiles = new Set<string>();
+
+  for (const [k, mask] of tileConns) {
+    if (crossingMap.has(k) || forecourtCells.has(k)) continue;
+    const [gx, gz] = k.split(',').map(Number) as [number, number];
+    if (mask === (DIR_BIT_E | DIR_BIT_W)) {
+      const west = crossingMap.get(cellKey(gx - 1, gz));
+      const east = crossingMap.get(cellKey(gx + 1, gz));
+      if (west?.upperAxis === 'ew' && east?.upperAxis === 'ew') {
+        elevatedSpans.set(k, 'ew');
+        suppressedGroundTiles.add(k);
+      }
+    } else if (mask === (DIR_BIT_N | DIR_BIT_S)) {
+      const north = crossingMap.get(cellKey(gx, gz - 1));
+      const south = crossingMap.get(cellKey(gx, gz + 1));
+      if (north?.upperAxis === 'ns' && south?.upperAxis === 'ns') {
+        elevatedSpans.set(k, 'ns');
+        suppressedGroundTiles.add(k);
+      }
+    }
+  }
+
+  const getElevatedAxis = (k: string): 'ew' | 'ns' | undefined =>
+    crossingMap.get(k)?.upperAxis ?? elevatedSpans.get(k);
+
+  // 2. Collect validated ramp candidates at every connected boundary between ground and elevated decks.
+  interface RawCandidate {
+    readonly approachKey: string;
+    readonly approachCell: GridCell;
+    readonly crossingKey: string;
+    readonly crossingCell: GridCell;
+    readonly axis: 'ew' | 'ns';
+    readonly dirX: number;
+    readonly dirZ: number;
+  }
+
+  const rawCandidates: RawCandidate[] = [];
+  const candidatesPerApproach = new Map<string, number>();
+
+  const elevatedEntries: Array<{ key: string; cell: GridCell; axis: 'ew' | 'ns' }> = [];
+  for (const [k, c] of crossingMap) {
+    elevatedEntries.push({ key: k, cell: c.cell, axis: c.upperAxis });
+  }
+  for (const [k, axis] of elevatedSpans) {
+    const [gx, gz] = k.split(',').map(Number) as [number, number];
+    elevatedEntries.push({ key: k, cell: { gx, gz }, axis });
+  }
+
+  for (const elev of elevatedEntries) {
+    const offs =
+      elev.axis === 'ew'
+        ? [
+            { dx: -1, dz: 0, outBit: DIR_BIT_W, inBit: DIR_BIT_E },
+            { dx: 1, dz: 0, outBit: DIR_BIT_E, inBit: DIR_BIT_W },
+          ]
+        : [
+            { dx: 0, dz: -1, outBit: DIR_BIT_N, inBit: DIR_BIT_S },
+            { dx: 0, dz: 1, outBit: DIR_BIT_S, inBit: DIR_BIT_N },
+          ];
+    const elevMask = tileConns.get(elev.key) ?? 0;
+
+    for (const off of offs) {
+      if ((elevMask & off.outBit) === 0) continue;
+      const ax = elev.cell.gx + off.dx;
+      const az = elev.cell.gz + off.dz;
+      const ak = cellKey(ax, az);
+      if (getElevatedAxis(ak) === elev.axis) continue;
+      if (crossingMap.has(ak)) continue;
+
+      const approachMask = tileConns.get(ak);
+      if (approachMask === undefined || (approachMask & off.inBit) === 0) continue;
+
+      rawCandidates.push({
+        approachKey: ak,
+        approachCell: { gx: ax, gz: az },
+        crossingKey: elev.key,
+        crossingCell: elev.cell,
+        axis: elev.axis,
+        dirX: -off.dx,
+        dirZ: -off.dz,
+      });
+      candidatesPerApproach.set(ak, (candidatesPerApproach.get(ak) ?? 0) + 1);
+    }
+  }
+
+  // 3. Assign full-cell vs compact boundary abutment ramps without overlapping forecourts,
+  //    corners, junction cores, or opposing ramps.
+  const ramps: OverpassRampSpec[] = [];
+  const deckTrims = new Map<string, { trimNeg: boolean; trimPos: boolean }>();
+
+  for (const cand of rawCandidates) {
+    const approachMask = tileConns.get(cand.approachKey) ?? 0;
+    const isCleanFull =
+      approachMask === expectedStraightMask(cand.axis) &&
+      !forecourtCells.has(cand.approachKey) &&
+      (candidatesPerApproach.get(cand.approachKey) ?? 0) === 1;
+
+    if (isCleanFull) {
+      suppressedGroundTiles.add(cand.approachKey);
+      ramps.push({
+        approachCell: cand.approachCell,
+        crossingCell: cand.crossingCell,
+        axis: cand.axis,
+        dirX: cand.dirX,
+        dirZ: cand.dirZ,
+        kind: 'full',
+      });
+    } else {
+      const trim = deckTrims.get(cand.crossingKey) ?? { trimNeg: false, trimPos: false };
+      if (cand.dirX > 0 || cand.dirZ > 0) {
+        trim.trimNeg = true;
+      } else {
+        trim.trimPos = true;
+      }
+      deckTrims.set(cand.crossingKey, trim);
+      ramps.push({
+        approachCell: cand.approachCell,
+        crossingCell: cand.crossingCell,
+        axis: cand.axis,
+        dirX: cand.dirX,
+        dirZ: cand.dirZ,
+        kind: 'compact',
+      });
+    }
+  }
+
+  return { elevatedSpans, ramps, deckTrims, suppressedGroundTiles };
+}
+
+function renderOverpassApproachRamp(
+  group: THREE.Group,
+  spec: OverpassRampSpec,
+  mats: RoadMaterials,
+): void {
+  const { approachCell, crossingCell, dirX, dirZ, kind } = spec;
+  const isFull = kind === 'full';
+  const rampLength = isFull ? CELL : CURB_THICK * 2;
+  const cx = isFull
+    ? approachCell.gx * CELL
+    : (crossingCell.gx - dirX * HALF_CELL) * CELL;
+  const cz = isFull
+    ? approachCell.gz * CELL
+    : (crossingCell.gz - dirZ * HALF_CELL) * CELL;
+  const rotY = Math.atan2(dirX, dirZ);
+
+  const deckBotY = Y_OVERPASS_DECK - OVERPASS_THICK / 2;
+  const deckTopY = Y_OVERPASS_DECK + OVERPASS_THICK / 2;
+  const railTopY = deckTopY + 0.08;
+
+  const rampMesh = new THREE.Mesh(
+    createRampGeometry(ROAD_WIDTH, rampLength, 0, Y_ASPHALT_HEIGHT, deckBotY, deckTopY),
+    mats.overpass,
+  );
+  rampMesh.position.set(cx, 0, cz);
+  rampMesh.rotation.y = rotY;
+  rampMesh.receiveShadow = true;
+  rampMesh.name = 'road_overpass_ramp';
+  rampMesh.userData = { ramp: spec };
+  group.add(rampMesh);
+
+  // Flanking sloped curb rails aligned flush with ground curbs and bridge rails
+  const perpX = dirZ;
+  const perpZ = -dirX;
+  for (const side of [-1, 1] as const) {
+    const railMesh = new THREE.Mesh(
+      createRampGeometry(CURB_THICK, rampLength, 0, Y_CURB_HEIGHT, deckBotY, railTopY),
+      mats.curb,
+    );
+    railMesh.position.set(cx + perpX * side * CURB_CENTER_OFFSET, 0, cz + perpZ * side * CURB_CENTER_OFFSET);
+    railMesh.rotation.y = rotY;
+    railMesh.receiveShadow = true;
+    railMesh.name = 'road_overpass_ramp_rail';
+    group.add(railMesh);
+  }
+
+  // Tilted centerline dash along full-cell ramp surfaces
+  if (isFull) {
+    const pitch = Math.atan2(deckTopY - Y_ASPHALT_HEIGHT, rampLength);
+    const midY = (Y_ASPHALT_HEIGHT + deckTopY) / 2 + MARKING_THICK / 2 + 0.002;
+    const dashMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(DASH_WIDTH, MARKING_THICK, rampLength * 0.46),
+      mats.marking,
+    );
+    dashMesh.position.set(cx, midY, cz);
+    dashMesh.rotation.order = 'YXZ';
+    dashMesh.rotation.y = rotY;
+    dashMesh.rotation.x = -pitch;
+    group.add(dashMesh);
+  }
+}
+
 /** Dispose every geometry, non-shared material, and texture on road meshes, arrows, and weight sprites. */
 export function disposeRoadGroup(root: THREE.Object3D): void {
   root.traverse((obj) => {
@@ -934,14 +1435,54 @@ export function createRoadNetworkGroup(
   root.name = 'road_network';
 
   const mats = makeMaterials();
-  const tileConns = buildTileConnections(routes);
-  const crossingMap = buildCrossingMap(routes);
+  const thresholdMat = new THREE.MeshStandardMaterial({
+    color: RENDERER_PALETTE.plinthStoneCool,
+    roughness: 0.88,
+    metalness: 0.02,
+  });
+  const forecourts = options.forecourts ?? [];
+  const tileConns = buildTileConnections(routes, forecourts);
+  const crossingMap = buildCrossingMap(routes, forecourts);
+  const diagCornerMap = buildDiagonalCornerMaskMap(routes, forecourts);
+  const forecourtCornerMap = buildForecourtInteriorCornerMap(forecourts);
+  const overpassPlan = planOverpassStructures(routes, tileConns, crossingMap, forecourts);
+
+  for (const [spanKey, axis] of overpassPlan.elevatedSpans) {
+    const [gx, gz] = spanKey.split(',').map(Number) as [number, number];
+    const spanGroup = new THREE.Group();
+    spanGroup.name = `overpass_span_${spanKey}`;
+    renderElevatedDeckSegment(
+      spanGroup,
+      gx * CELL,
+      gz * CELL,
+      axis,
+      mats,
+      'road_overpass_span_deck',
+      overpassPlan.deckTrims.get(spanKey),
+    );
+    root.add(spanGroup);
+  }
+
+  for (const ramp of overpassPlan.ramps) {
+    renderOverpassApproachRamp(root, ramp, mats);
+  }
 
   for (const [key, bitmask] of tileConns) {
+    if (overpassPlan.suppressedGroundTiles.has(key)) continue;
     const [gx, gz] = key.split(',').map(Number) as [number, number];
     const tileGroup = new THREE.Group();
     tileGroup.name = `tile_${key}`;
-    renderTile(tileGroup, gx, gz, bitmask, crossingMap.get(key), mats);
+    renderTile(
+      tileGroup,
+      gx,
+      gz,
+      bitmask,
+      crossingMap.get(key),
+      mats,
+      diagCornerMap.get(key) ?? 0,
+      forecourtCornerMap.get(key),
+      overpassPlan.deckTrims.get(key),
+    );
     root.add(tileGroup);
   }
 
@@ -949,6 +1490,37 @@ export function createRoadNetworkGroup(
     ? computeWeightSignPlacements(routes, options.vertices ?? [])
     : [];
   const signByEdgeId = new Map(signPlacements.map((p) => [p.edgeId, p]));
+  const renderedAccessKeys = new Set<string>();
+
+  const renderEndpointAccess = (access: RouteEndpointAccess) => {
+    const key = `${access.vertexId}:${access.localSide}:${access.portCell.gx},${access.portCell.gz}`;
+    if (renderedAccessKeys.has(key)) return;
+    renderedAccessKeys.add(key);
+    if (access.isDiagonal && access.receivingCorner) {
+      renderDiagonalDriveway(
+        root,
+        {
+          buildingCenter: { x: access.buildingCenter.x, z: access.buildingCenter.y },
+          normal: { x: access.normal.x, z: access.normal.y },
+          receivingCell: access.portCell,
+          receivingCorner: access.receivingCorner,
+        },
+        mats,
+        thresholdMat,
+      );
+    } else if (!access.isDiagonal) {
+      renderCardinalThresholdStub(
+        root,
+        {
+          anchor: { x: access.anchor.x, z: access.anchor.y },
+          normal: { x: access.normal.x, z: access.normal.y },
+          receivingCell: access.portCell,
+        },
+        mats,
+        thresholdMat,
+      );
+    }
+  };
 
   for (const road of routes) {
     if (road.isFallback) {
@@ -958,12 +1530,16 @@ export function createRoadNetworkGroup(
         renderPolylineSegment(root, p0, p1, road.laneOffset, mats);
       }
     } else if (road.points.length >= 2 && road.gridCells.length > 0) {
-      const startAnchor = road.points[0]!;
-      const endAnchor = road.points[road.points.length - 1]!;
-      const first = road.gridCells[0]!;
-      const last = road.gridCells[road.gridCells.length - 1]!;
-      renderEntranceStub(root, startAnchor, first, mats);
-      renderEntranceStub(root, endAnchor, last, mats);
+      if (road.startAccess) {
+        renderEndpointAccess(road.startAccess);
+      } else {
+        renderEntranceStub(root, road.points[0]!, road.gridCells[0]!, mats);
+      }
+      if (road.endAccess) {
+        renderEndpointAccess(road.endAccess);
+      } else {
+        renderEntranceStub(root, road.points[road.points.length - 1]!, road.gridCells[road.gridCells.length - 1]!, mats);
+      }
     }
 
     if (options.directed) {

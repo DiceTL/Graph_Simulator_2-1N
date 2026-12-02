@@ -6,6 +6,7 @@ import {
   pickNextBuildingStyleId,
   removeVertex,
   STARTER_BUILDING_STYLE_IDS,
+  type BuildingOrientation,
   type GraphData,
   type Point2D,
 } from '../core/graph/index.ts';
@@ -68,6 +69,134 @@ export function createStarterGraph(): GraphData {
   }
 
   return graph;
+}
+
+function buildFixtureGraph(fixture: string | null): GraphData {
+  if (fixture === 'k6') {
+    let g = createEmptyGraph({ directed: false, weighted: true, neighborOrder: 'creation' });
+    const nodes: readonly { pos: Point2D; style: (typeof STARTER_BUILDING_STYLE_IDS)[number] }[] = [
+      { pos: { x: -10, y: -6 }, style: 'cottage_terracotta' },
+      { pos: { x: 0, y: -8 }, style: 'timber_house' },
+      { pos: { x: 10, y: -6 }, style: 'stepped_townhouse' },
+      { pos: { x: 10, y: 6 }, style: 'bakery_shop' },
+      { pos: { x: 0, y: 8 }, style: 'brick_apartment' },
+      { pos: { x: -10, y: 6 }, style: 'clock_hall' },
+    ];
+    const ids: string[] = [];
+    for (const n of nodes) {
+      const res = addVertex(g, { position: n.pos, buildingStyleId: n.style });
+      if (res.ok) {
+        g = res.graph;
+        ids.push(res.value.id);
+      }
+    }
+    let w = 2;
+    for (let i = 0; i < ids.length; i++) {
+      for (let j = i + 1; j < ids.length; j++) {
+        const res = addEdge(g, { sourceId: ids[i]!, targetId: ids[j]!, weight: w });
+        if (res.ok) g = res.graph;
+        w = (w % 9) + 1;
+      }
+    }
+    return g;
+  }
+
+  if (fixture === 'star9') {
+    let g = createEmptyGraph({ directed: false, weighted: true, neighborOrder: 'creation' });
+    const hub = addVertex(g, { position: { x: 0, y: 0 }, buildingStyleId: 'clock_hall' });
+    if (!hub.ok) return createStarterGraph();
+    g = hub.graph;
+    const spokes: readonly { pos: Point2D; style: (typeof STARTER_BUILDING_STYLE_IDS)[number] }[] = [
+      { pos: { x: 0, y: -8 }, style: 'cottage_terracotta' },
+      { pos: { x: 10, y: -8 }, style: 'timber_house' },
+      { pos: { x: 12, y: 0 }, style: 'stepped_townhouse' },
+      { pos: { x: 10, y: 8 }, style: 'bakery_shop' },
+      { pos: { x: 0, y: 8 }, style: 'brick_apartment' },
+      { pos: { x: -10, y: 8 }, style: 'cottage_terracotta' },
+      { pos: { x: -12, y: 0 }, style: 'timber_house' },
+      { pos: { x: -10, y: -8 }, style: 'bakery_shop' },
+    ];
+    for (let i = 0; i < spokes.length; i++) {
+      const sp = addVertex(g, { position: spokes[i]!.pos, buildingStyleId: spokes[i]!.style });
+      if (sp.ok) {
+        g = sp.graph;
+        const edgeRes = addEdge(g, { sourceId: hub.value.id, targetId: sp.value.id, weight: i + 1 });
+        if (edgeRes.ok) g = edgeRes.graph;
+      }
+    }
+    return g;
+  }
+
+  if (fixture === 'crossing') {
+    let g = createEmptyGraph({ directed: false, weighted: true, neighborOrder: 'creation' });
+    const coords: readonly Point2D[] = [
+      { x: -11, y: 0 }, // A
+      { x: 11, y: 0 },  // B
+      { x: 0, y: -8 },  // C
+      { x: 0, y: 8 },   // D
+      { x: -5, y: -5 }, // E (guide obstacle)
+      { x: 5, y: -5 },  // F (guide obstacle)
+      { x: -5, y: 5 },  // G (guide obstacle)
+      { x: 5, y: 5 },   // H (guide obstacle)
+    ];
+    const ids: string[] = [];
+    for (let i = 0; i < coords.length; i++) {
+      const res = addVertex(g, {
+        position: coords[i]!,
+        buildingStyleId: STARTER_BUILDING_STYLE_IDS[i % STARTER_BUILDING_STYLE_IDS.length],
+      });
+      if (res.ok) {
+        g = res.graph;
+        ids.push(res.value.id);
+      }
+    }
+    const e1 = addEdge(g, { sourceId: ids[0]!, targetId: ids[1]!, weight: 4 });
+    if (e1.ok) g = e1.graph;
+    const e2 = addEdge(g, { sourceId: ids[2]!, targetId: ids[3]!, weight: 7 });
+    if (e2.ok) g = e2.graph;
+    return g;
+  }
+
+  if (fixture === 'diagonal') {
+    let g = createEmptyGraph({ directed: false, weighted: true, neighborOrder: 'creation' });
+    const nodes: readonly {
+      pos: Point2D;
+      style: (typeof STARTER_BUILDING_STYLE_IDS)[number];
+      orientation: BuildingOrientation;
+    }[] = [
+      { pos: { x: -8, y: -4 }, style: 'timber_house', orientation: 45 },
+      { pos: { x: 0, y: -5 }, style: 'bakery_shop', orientation: 135 },
+      { pos: { x: 8, y: -4 }, style: 'cottage_terracotta', orientation: 0 },
+      { pos: { x: -5, y: 5 }, style: 'brick_apartment', orientation: 315 },
+      { pos: { x: 6, y: 5 }, style: 'clock_hall', orientation: 90 },
+    ];
+    const ids: string[] = [];
+    for (const n of nodes) {
+      const res = addVertex(g, {
+        position: n.pos,
+        buildingStyleId: n.style,
+        orientation: n.orientation,
+      });
+      if (res.ok) {
+        g = res.graph;
+        ids.push(res.value.id);
+      }
+    }
+    const pairs: readonly [number, number, number][] = [
+      [0, 1, 3],
+      [1, 2, 5],
+      [0, 3, 4],
+      [1, 4, 6],
+      [3, 4, 2],
+    ];
+    for (const [s, t, w] of pairs) {
+      const res = addEdge(g, { sourceId: ids[s]!, targetId: ids[t]!, weight: w });
+      if (res.ok) g = res.graph;
+    }
+    return g;
+  }
+
+  return createStarterGraph();
 }
 
 interface GraphStoreState {
@@ -139,7 +268,8 @@ const initialCameraSnapshot: CameraCalibrationSnapshot = {
   offsetZ: FIXED_CAMERA_RIG.offsetZ,
 };
 
-function readInitialPrototypeUrlParams(): {
+function readInitialUrlParams(): {
+  initialGraph: GraphData;
   prototypeActive: boolean;
   showGrid: boolean;
   prototypeOverlays: OrientationPrototypeOverlays;
@@ -148,6 +278,7 @@ function readInitialPrototypeUrlParams(): {
   cameraViewOverride: GraphStoreState['cameraViewOverride'];
 } {
   const defaults = {
+    initialGraph: createStarterGraph(),
     prototypeActive: false,
     showGrid: false,
     prototypeOverlays: { ...DEFAULT_PROTOTYPE_OVERLAYS },
@@ -158,18 +289,42 @@ function readInitialPrototypeUrlParams(): {
   if (typeof window === 'undefined' || !window.location?.search) return defaults;
 
   const params = new URLSearchParams(window.location.search);
+  const fixture = params.get('fixture');
   const proto = params.get('prototype') === 't1.3a';
-  if (!proto) return defaults;
-
   const view = params.get('view');
   const projectionParam = params.get('projection');
   const projection: CameraProjectionMode =
     projectionParam === 'orthographic' ? 'orthographic' : 'perspective';
   const zoomParam = Number(params.get('zoom'));
   const zoom = Number.isFinite(zoomParam) && zoomParam > 0 ? zoomParam : undefined;
+  const uiHidden = params.get('ui') === 'hidden';
+
+  if (!proto) {
+    if (!fixture && !view && !zoom && !uiHidden && !projectionParam) return defaults;
+    const elevationDeg = view === 'topdown' ? 85 : FIXED_CAMERA_RIG.elevationDeg;
+    const azimuthDeg = view === 'topdown' ? 0 : FIXED_CAMERA_RIG.azimuthDeg;
+    return {
+      ...defaults,
+      initialGraph: buildFixtureGraph(fixture),
+      showGrid: params.get('grid') === 'on',
+      prototypeUiHidden: uiHidden,
+      cameraProjection: projection,
+      cameraViewOverride:
+        view || zoom || projectionParam
+          ? {
+              azimuthDeg,
+              elevationDeg,
+              panX: view === 'topdown' ? 0 : DEFAULT_CAMERA_STATE.panX,
+              panY: view === 'topdown' ? 0 : DEFAULT_CAMERA_STATE.panY,
+              zoom: zoom ?? DEFAULT_CAMERA_STATE.zoom,
+              projection,
+            }
+          : null,
+    };
+  }
+
   const focus = params.get('focus');
   const overlaysOff = params.get('overlays') === 'off';
-  const uiHidden = params.get('ui') === 'hidden';
 
   const specimen = focus
     ? PROTOTYPE_SPECIMENS.find((s) => s.id === `proto_${focus}` || s.label.toLowerCase() === focus.toLowerCase())
@@ -181,6 +336,7 @@ function readInitialPrototypeUrlParams(): {
   const panY = specimen ? specimen.position.y : view === 'topdown' ? 0 : DEFAULT_CAMERA_STATE.panY;
 
   return {
+    initialGraph: defaults.initialGraph,
     prototypeActive: true,
     showGrid: true,
     prototypeOverlays: overlaysOff
@@ -199,10 +355,10 @@ function readInitialPrototypeUrlParams(): {
   };
 }
 
-const initialProto = readInitialPrototypeUrlParams();
+const initialProto = readInitialUrlParams();
 
 export const useGraphStore = create<GraphStoreState>((set) => ({
-  graph: initialGraph,
+  graph: initialProto.initialGraph,
   showGrid: initialProto.showGrid,
   cameraProjection: initialProto.cameraProjection,
   cameraFovDeg: FIXED_CAMERA_RIG.perspectiveFovDeg,

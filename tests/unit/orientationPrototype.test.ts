@@ -29,6 +29,7 @@ describe('T1.3a Orientation Prototype Renderer & Geometry Integration', () => {
       createdAtSeq: 1,
       position: { x: 2, y: -3 },
       buildingStyleId: 'timber_house',
+      orientation: 0,
     };
 
     for (const deg of [0, 45, 135, 315] as const) {

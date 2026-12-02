@@ -33,7 +33,7 @@ describe('simpleRouter', () => {
     expect(routes1).toHaveLength(1);
 
     const route = routes1[0];
-    expect(route?.points[0]).toEqual({ x: -5, y: -2 + BUILDING_HALF_FOOTPRINT });
-    expect(route?.points[route.points.length - 1]).toEqual({ x: 5, y: 2 + BUILDING_HALF_FOOTPRINT });
+    expect(route?.points[0]).toEqual({ x: -5 + BUILDING_HALF_FOOTPRINT, y: -2 });
+    expect(route?.points[route.points.length - 1]).toEqual({ x: 5 - BUILDING_HALF_FOOTPRINT, y: 2 });
   });
 });
