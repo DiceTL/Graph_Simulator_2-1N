@@ -25,7 +25,11 @@ function disposeObject3D(root: THREE.Object3D): void {
     if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) {
       obj.geometry.dispose();
       const materials = Array.isArray(obj.material) ? obj.material : [obj.material];
-      for (const mat of materials) mat.dispose();
+      for (const mat of materials) {
+        if (!mat.userData?.shared) {
+          mat.dispose();
+        }
+      }
     } else if (obj instanceof THREE.Sprite) {
       obj.material.map?.dispose();
       obj.material.dispose();
@@ -122,15 +126,15 @@ export class WorldSceneManager {
 
     // Primary daylight key light from the upper-left casting soft contact shadows
     const sun = new THREE.DirectionalLight(0xfff3d6, 1.18);
-    sun.position.set(-15, 25, 13);
+    sun.position.set(-20, 32, 17);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
     sun.shadow.camera.near = 2;
-    sun.shadow.camera.far = 65;
-    sun.shadow.camera.left = -18;
-    sun.shadow.camera.right = 18;
-    sun.shadow.camera.top = 16;
-    sun.shadow.camera.bottom = -16;
+    sun.shadow.camera.far = 90;
+    sun.shadow.camera.left = -26;
+    sun.shadow.camera.right = 26;
+    sun.shadow.camera.top = 22;
+    sun.shadow.camera.bottom = -22;
     sun.shadow.bias = -0.0004;
     sun.shadow.normalBias = 0.02;
     this.scene.add(sun);

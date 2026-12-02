@@ -5,12 +5,22 @@ import {
   SHARED_ENTRANCE_ANCHOR,
   type BuildingBuildResult,
 } from './types.ts';
-import { addBox, addFramedWindow } from './voxelPrimitives.ts';
+import {
+  addBox,
+  addFramedWindow,
+  addRecessedDoor,
+  createBatchedOutlineSegments,
+  createOutlineCollector,
+} from './voxelPrimitives.ts';
 
 const P = RENDERER_PALETTE;
 const PLINTH_HEIGHT = 0.22;
 
-function addSharedPlinth(group: THREE.Group, color: number = P.plinthStone): void {
+function addSharedPlinth(
+  group: THREE.Group,
+  outlines: number[],
+  color: number = P.plinthStone,
+): void {
   addBox(
     group,
     SHARED_BUILDING_FOOTPRINT.width,
@@ -20,11 +30,19 @@ function addSharedPlinth(group: THREE.Group, color: number = P.plinthStone): voi
     PLINTH_HEIGHT / 2,
     0,
     color,
-    { name: 'foundation_plinth', roughness: 0.9 },
+    { name: 'foundation_plinth', roughness: 0.9, outline: true, outlineCollector: outlines },
   );
 }
 
-function finalizeBuilding(group: THREE.Group, roofTopY: number): BuildingBuildResult {
+function finalizeBuilding(
+  group: THREE.Group,
+  roofTopY: number,
+  outlines: number[],
+): BuildingBuildResult {
+  const outlineSegments = createBatchedOutlineSegments(outlines, 'building_outlines');
+  if (outlineSegments) {
+    group.add(outlineSegments);
+  }
   return {
     group,
     roofTopY,
@@ -33,223 +51,514 @@ function finalizeBuilding(group: THREE.Group, roofTopY: number): BuildingBuildRe
   };
 }
 
+/** Add four vertical corner pilasters/quoins around a rectangular building core. */
+function addCornerPilasters(
+  group: THREE.Group,
+  halfX: number,
+  halfZ: number,
+  centerZ: number,
+  bottomY: number,
+  height: number,
+  thickness: number,
+  color: number,
+): void {
+  const cy = bottomY + height / 2;
+  for (const sx of [-1, 1] as const) {
+    for (const sz of [-1, 1] as const) {
+      addBox(
+        group,
+        thickness,
+        height,
+        thickness,
+        sx * halfX,
+        cy,
+        centerZ + sz * halfZ,
+        color,
+        { castShadow: false },
+      );
+    }
+  }
+}
+
 /**
  * 1. Terracotta Cottage (`cottage_terracotta`) — Building A in reference.
- * Compact warm-cream plaster cottage, stepped voxel terracotta pitched roof,
- * dormer accent, left-side chimney, centered wooden door + flanking windows.
+ * Multi-box warm plaster walls with corner quoins, 6-layer stepped voxel terracotta roof,
+ * right-slope dormer, left-rear stone chimney, and full 360° framed windows & doors.
  */
 export function buildTerracottaCottage(): BuildingBuildResult {
   const group = new THREE.Group();
   group.name = 'model_cottage_terracotta';
-  addSharedPlinth(group, P.plinthStone);
+  const outlines = createOutlineCollector();
+  addSharedPlinth(group, outlines, P.plinthStone);
 
-  // Main plaster body
-  addBox(group, 2.34, 1.18, 2.18, 0, PLINTH_HEIGHT + 0.59, -0.02, P.plasterWarm);
-  // Warm dark-wood base trim & eaves trim
-  addBox(group, 2.4, 0.1, 2.24, 0, PLINTH_HEIGHT + 0.05, -0.02, P.timberBeam);
-  addBox(group, 2.42, 0.1, 2.26, 0, PLINTH_HEIGHT + 1.18, -0.02, P.timberBeam);
+  // Main cottage plaster body (x: [-1.28, 1.28], z: [-1.22, 1.18])
+  const bodyW = 2.56;
+  const bodyH = 1.22;
+  const bodyD = 2.4;
+  const bodyZ = -0.02;
+  addBox(group, bodyW, bodyH, bodyD, 0, PLINTH_HEIGHT + bodyH / 2, bodyZ, P.plasterWarm, {
+    outline: true,
+    outlineCollector: outlines,
+  });
 
-  // Front gable plaster infill triangle (stepped boxes)
-  addBox(group, 1.95, 0.34, 2.1, 0, 1.62, -0.02, P.plasterCream);
-  addBox(group, 1.35, 0.34, 2.1, 0, 1.96, -0.02, P.plasterCream);
-  addBox(group, 0.72, 0.3, 2.1, 0, 2.28, -0.02, P.plasterCream);
+  // Base stone molding, corner timber pilasters, and eaves trim
+  addBox(group, bodyW + 0.08, 0.1, bodyD + 0.08, 0, PLINTH_HEIGHT + 0.05, bodyZ, P.timberBeam);
+  addBox(group, bodyW + 0.1, 0.1, bodyD + 0.1, 0, PLINTH_HEIGHT + bodyH + 0.02, bodyZ, P.timberBeam);
+  addCornerPilasters(group, bodyW / 2 - 0.02, bodyD / 2 - 0.02, bodyZ, PLINTH_HEIGHT + 0.1, bodyH - 0.1, 0.12, P.plasterTanDark);
 
-  // Stepped voxel terracotta pitched roof (5 descending layers)
-  const roofLayers: readonly { w: number; h: number; y: number; color: number }[] = [
-    { w: 2.68, h: 0.28, y: 1.54, color: P.terracottaLight },
-    { w: 2.24, h: 0.28, y: 1.82, color: P.terracottaMid },
-    { w: 1.76, h: 0.28, y: 2.1, color: P.terracottaLight },
-    { w: 1.24, h: 0.28, y: 2.38, color: P.terracottaDark },
-    { w: 0.68, h: 0.26, y: 2.65, color: P.terracottaDeep },
+  // Stepped gable wall infill on front (+Z) & back (-Z) (unoutlined internal infill)
+  addBox(group, 2.22, 0.32, bodyD - 0.04, 0, PLINTH_HEIGHT + 1.38, bodyZ, P.plasterCream);
+  addBox(group, 1.66, 0.32, bodyD - 0.04, 0, PLINTH_HEIGHT + 1.7, bodyZ, P.plasterCream);
+  addBox(group, 1.1, 0.32, bodyD - 0.04, 0, PLINTH_HEIGHT + 2.02, bodyZ, P.plasterCream);
+  addBox(group, 0.56, 0.28, bodyD - 0.04, 0, PLINTH_HEIGHT + 2.32, bodyZ, P.plasterCream);
+
+  // 6-layer stepped terracotta pitched roof with eaves overhang (z: [-1.39, 1.35])
+  const roofLayers: readonly { w: number; h: number; y: number; color: number; outline: boolean }[] = [
+    { w: 2.92, h: 0.26, y: PLINTH_HEIGHT + 1.36, color: P.terracottaLight, outline: true },
+    { w: 2.48, h: 0.26, y: PLINTH_HEIGHT + 1.62, color: P.terracottaMid, outline: true },
+    { w: 2.02, h: 0.26, y: PLINTH_HEIGHT + 1.88, color: P.terracottaLight, outline: true },
+    { w: 1.54, h: 0.26, y: PLINTH_HEIGHT + 2.14, color: P.terracottaDark, outline: true },
+    { w: 1.06, h: 0.26, y: PLINTH_HEIGHT + 2.4, color: P.terracottaMid, outline: true },
+    { w: 0.58, h: 0.24, y: PLINTH_HEIGHT + 2.64, color: P.terracottaDeep, outline: true },
   ];
   for (const layer of roofLayers) {
-    addBox(group, layer.w, layer.h, 2.46, 0, layer.y, -0.02, layer.color, { roughness: 0.88 });
+    addBox(group, layer.w, layer.h, 2.74, 0, layer.y, bodyZ, layer.color, {
+      roughness: 0.88,
+      outline: layer.outline,
+      outlineCollector: outlines,
+    });
   }
+  // Roof ridge cap beam
+  addBox(group, 0.24, 0.14, 2.8, 0, PLINTH_HEIGHT + 2.82, bodyZ, P.terracottaDeep, {
+    outline: true,
+    outlineCollector: outlines,
+  });
 
-  // Right-slope dormer matching reference silhouette
-  addBox(group, 0.52, 0.44, 0.52, 0.68, 2.02, 0.12, P.plasterWarm);
-  addBox(group, 0.62, 0.18, 0.6, 0.68, 2.31, 0.12, P.terracottaDark);
-  addBox(group, 0.38, 0.14, 0.58, 0.68, 2.46, 0.12, P.terracottaDeep);
-  addBox(group, 0.08, 0.24, 0.24, 0.94, 2.0, 0.12, P.windowGlass, { castShadow: false });
+  // Right-slope pitched dormer matching reference silhouette
+  const dormerX = 0.78;
+  const dormerZ = 0.16;
+  addBox(group, 0.58, 0.48, 0.62, dormerX, PLINTH_HEIGHT + 1.92, dormerZ, P.plasterWarm, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+  addBox(group, 0.7, 0.16, 0.74, dormerX, PLINTH_HEIGHT + 2.24, dormerZ, P.terracottaDark, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+  addBox(group, 0.44, 0.14, 0.7, dormerX, PLINTH_HEIGHT + 2.38, dormerZ, P.terracottaDeep, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+  addFramedWindow(group, dormerX + 0.29, PLINTH_HEIGHT + 1.9, dormerZ, 0.26, 0.26, 'x', 1, {
+    mullion: false,
+    sillColor: P.timberBeam,
+  });
 
-  // Chimney on the left side of the roof
-  addBox(group, 0.4, 1.05, 0.4, -0.66, 2.54, -0.46, P.chimneyStone);
-  addBox(group, 0.48, 0.12, 0.48, -0.66, 3.12, -0.46, P.chimneyCap);
+  // Stone chimney shaft + stepped collar + cap on left-rear roof slope
+  const chimX = -0.68;
+  const chimZ = -0.56;
+  addBox(group, 0.44, 1.18, 0.44, chimX, PLINTH_HEIGHT + 2.46, chimZ, P.chimneyStone, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+  addBox(group, 0.52, 0.12, 0.52, chimX, PLINTH_HEIGHT + 3.08, chimZ, P.chimneyCap, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+  addBox(group, 0.34, 0.1, 0.34, chimX, PLINTH_HEIGHT + 3.18, chimZ, P.chimneyStone);
 
-  // Front entrance door centered on +Z face with step to entrance anchor
-  addBox(group, 0.62, 0.12, 0.28, 0, PLINTH_HEIGHT + 0.06, 1.21, P.plinthStoneCool, {
+  // Front (+Z) entrance steps, recessed teal cottage door, flanking windows + flower boxes, attic window
+  addBox(group, 0.76, 0.12, 0.32, 0, PLINTH_HEIGHT + 0.06, 1.32, P.plinthStoneCool, {
+    outline: true,
+    outlineCollector: outlines,
     castShadow: false,
   });
-  addBox(group, 0.56, 0.88, 0.1, 0, PLINTH_HEIGHT + 0.48, 1.08, P.doorWood, { castShadow: false });
-  addBox(group, 0.64, 0.1, 0.14, 0, PLINTH_HEIGHT + 0.95, 1.08, P.timberBeam, { castShadow: false });
+  addRecessedDoor(group, 0, PLINTH_HEIGHT + 0.1, 1.18, 0.54, 0.88, 1, {
+    doorColor: P.cottageDoorTeal,
+    frameColor: P.timberBeam,
+  });
+  addFramedWindow(group, -0.82, PLINTH_HEIGHT + 0.66, 1.18, 0.38, 0.38, 'z', 1, {
+    sillColor: P.timberBeam,
+    flowerBox: true,
+  });
+  addFramedWindow(group, 0.82, PLINTH_HEIGHT + 0.66, 1.18, 0.38, 0.38, 'z', 1, {
+    sillColor: P.timberBeam,
+    flowerBox: true,
+  });
+  addFramedWindow(group, 0, PLINTH_HEIGHT + 1.68, 1.16, 0.34, 0.34, 'z', 1, {
+    sillColor: P.timberBeam,
+  });
 
-  // Two flanking front windows
-  addFramedWindow(group, -0.74, PLINTH_HEIGHT + 0.64, 1.08, 0.36, 0.36, 'z', 1);
-  addFramedWindow(group, 0.74, PLINTH_HEIGHT + 0.64, 1.08, 0.36, 0.36, 'z', 1);
+  // Back (-Z) facade: rear stoop, cottage windows, and attic gable window for 360° coherence
+  addBox(group, 0.64, 0.1, 0.24, -0.58, PLINTH_HEIGHT + 0.05, -1.34, P.plinthStoneCool, {
+    castShadow: false,
+  });
+  addRecessedDoor(group, -0.58, PLINTH_HEIGHT + 0.08, -1.22, 0.46, 0.82, -1, {
+    doorColor: P.doorWood,
+    frameColor: P.timberBeam,
+  });
+  addFramedWindow(group, 0.58, PLINTH_HEIGHT + 0.66, -1.22, 0.42, 0.38, 'z', -1, {
+    sillColor: P.timberBeam,
+    flowerBox: true,
+  });
+  addFramedWindow(group, 0, PLINTH_HEIGHT + 1.68, -1.2, 0.34, 0.34, 'z', -1, {
+    sillColor: P.timberBeam,
+  });
 
-  // Side windows for three-quarter readability
-  addFramedWindow(group, -1.17, PLINTH_HEIGHT + 0.64, 0.18, 0.36, 0.36, 'x', -1);
-  addFramedWindow(group, 1.17, PLINTH_HEIGHT + 0.64, 0.18, 0.36, 0.36, 'x', 1);
+  // Left (-X) & Right (+X) side facades: 2 framed windows per side
+  for (const sz of [-0.54, 0.48]) {
+    addFramedWindow(group, -1.28, PLINTH_HEIGHT + 0.66, sz, 0.38, 0.38, 'x', -1, {
+      sillColor: P.timberBeam,
+    });
+    addFramedWindow(group, 1.28, PLINTH_HEIGHT + 0.66, sz, 0.38, 0.38, 'x', 1, {
+      sillColor: P.timberBeam,
+    });
+  }
 
-  return finalizeBuilding(group, 3.18);
+  return finalizeBuilding(group, PLINTH_HEIGHT + 3.24, outlines);
 }
 
 /**
  * 2. Timber-Framed House (`timber_house`) — Building B in reference.
- * Two-story cream plaster with dark brown timber framing, covered front porch with posts,
- * steep layered dark-brown gable roof.
+ * Two-story cream plaster with 4-sided dark timber framing beams, covered front porch with
+ * posts & balusters, steep 6-layer dark-brown gable roof, and full 360° windows.
  */
 export function buildTimberHouse(): BuildingBuildResult {
   const group = new THREE.Group();
   group.name = 'model_timber_house';
-  addSharedPlinth(group, P.plinthStoneCool);
+  const outlines = createOutlineCollector();
+  addSharedPlinth(group, outlines, P.plinthStoneCool);
 
-  // Ground floor walls (slightly recessed from front to leave room for covered porch)
-  addBox(group, 2.34, 1.05, 1.88, 0, PLINTH_HEIGHT + 0.525, -0.22, P.plasterCream);
-  // Horizontal timber belt between floors
-  addBox(group, 2.46, 0.16, 2.02, 0, PLINTH_HEIGHT + 1.12, -0.2, P.timberBeam);
+  // Ground floor body recessed back to leave room for the covered front porch (z: [-1.26, 0.78])
+  const gW = 2.52;
+  const gH = 1.08;
+  const gD = 2.04;
+  const gZ = -0.24;
+  addBox(group, gW, gH, gD, 0, PLINTH_HEIGHT + gH / 2, gZ, P.plasterCream, {
+    outline: true,
+    outlineCollector: outlines,
+  });
 
-  // Upper story walls
-  addBox(group, 2.38, 1.02, 1.94, 0, PLINTH_HEIGHT + 1.71, -0.2, P.plasterWarm);
-  // Upper eaves beam
-  addBox(group, 2.48, 0.14, 2.04, 0, PLINTH_HEIGHT + 2.28, -0.2, P.timberBeam);
+  // Heavy overhanging timber belt course between 1st and 2nd stories
+  const beltY = PLINTH_HEIGHT + gH + 0.08;
+  addBox(group, gW + 0.16, 0.16, gD + 0.16, 0, beltY, gZ, P.timberBeam, {
+    outline: true,
+    outlineCollector: outlines,
+  });
 
-  // Visible dark timber framing posts (front & sides)
-  const postXs = [-1.16, -0.44, 0.44, 1.16];
-  for (const px of postXs) {
-    addBox(group, 0.11, 1.02, 0.11, px, PLINTH_HEIGHT + 1.71, 0.77, P.timberBeam, {
-      castShadow: false,
-    });
+  // Slightly jetted upper story (z: [-1.3, 0.82])
+  const uW = 2.58;
+  const uH = 1.08;
+  const uD = 2.12;
+  const uBaseY = beltY + 0.08;
+  addBox(group, uW, uH, uD, 0, uBaseY + uH / 2, gZ, P.plasterWarm, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+  // Upper eaves timber beam
+  const eavesY = uBaseY + uH + 0.07;
+  addBox(group, uW + 0.14, 0.14, uD + 0.14, 0, eavesY, gZ, P.timberBeam, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+
+  // Timber framing posts & horizontal rails on ALL 4 facades (front, back, left, right)
+  const frontUpperZ = gZ + uD / 2 + 0.01;
+  const backUpperZ = gZ - uD / 2 - 0.01;
+  for (const px of [-1.26, -0.44, 0.44, 1.26]) {
+    // Upper front & back vertical studs
+    addBox(group, 0.11, uH, 0.09, px, uBaseY + uH / 2, frontUpperZ, P.timberBeam, { castShadow: false });
+    addBox(group, 0.11, uH, 0.09, px, uBaseY + uH / 2, backUpperZ, P.timberBeam, { castShadow: false });
   }
-  // Corner posts on ground floor & rear
-  for (const px of [-1.15, 1.15]) {
-    addBox(group, 0.12, 1.05, 0.12, px, PLINTH_HEIGHT + 0.525, 0.72, P.timberBeam);
-    addBox(group, 0.12, 2.15, 0.12, px, PLINTH_HEIGHT + 1.1, -1.14, P.timberBeam);
-    // Side mid-post on upper floor
-    addBox(group, 0.1, 1.02, 0.11, px * 1.01, PLINTH_HEIGHT + 1.71, -0.2, P.timberBeam, {
-      castShadow: false,
-    });
-  }
-  // Upper front cross-rail
-  addBox(group, 2.4, 0.09, 0.08, 0, PLINTH_HEIGHT + 1.68, 0.78, P.timberBeam, { castShadow: false });
+  // Upper front & back horizontal mid-rails
+  addBox(group, uW + 0.04, 0.09, 0.08, 0, uBaseY + uH * 0.48, frontUpperZ, P.timberBeam, { castShadow: false });
+  addBox(group, uW + 0.04, 0.09, 0.08, 0, uBaseY + uH * 0.48, backUpperZ, P.timberBeam, { castShadow: false });
 
-  // Covered front porch (+Z side, reaching right up to shared entrance anchor)
-  addBox(group, 2.36, 0.12, 0.62, 0, PLINTH_HEIGHT + 0.06, 1.02, P.doorWoodDark);
-  // Front entrance step aligned with entrance anchor
-  addBox(group, 0.72, 0.1, 0.18, 0, PLINTH_HEIGHT + 0.05, 1.32, P.plinthStone, { castShadow: false });
-  // Porch posts
-  for (const px of [-1.08, -0.44, 0.44, 1.08]) {
-    addBox(group, 0.11, 0.92, 0.11, px, PLINTH_HEIGHT + 0.58, 1.24, P.timberBeam);
+  // Ground-floor corner posts & side timber studs
+  for (const px of [-1.24, 1.24]) {
+    addBox(group, 0.12, gH, 0.12, px, PLINTH_HEIGHT + gH / 2, gZ + gD / 2, P.timberBeam);
+    addBox(group, 0.12, gH, 0.12, px, PLINTH_HEIGHT + gH / 2, gZ - gD / 2, P.timberBeam);
+    // Side intermediate timber studs (ground + upper)
+    for (const sz of [-0.62, 0.14]) {
+      addBox(group, 0.09, gH, 0.1, px * 1.01, PLINTH_HEIGHT + gH / 2, sz, P.timberBeam, { castShadow: false });
+      addBox(group, 0.09, uH, 0.1, px * 1.04, uBaseY + uH / 2, sz, P.timberBeam, { castShadow: false });
+    }
+    // Side mid-rail on upper floor
+    addBox(group, 0.08, 0.09, uD + 0.02, px * 1.04, uBaseY + uH * 0.48, gZ, P.timberBeam, { castShadow: false });
   }
-  // Porch railings (left & right of center entrance)
-  addBox(group, 0.62, 0.28, 0.08, -0.76, PLINTH_HEIGHT + 0.28, 1.24, P.doorWood);
-  addBox(group, 0.62, 0.28, 0.08, 0.76, PLINTH_HEIGHT + 0.28, 1.24, P.doorWood);
-  // Sloped stepped porch roof
-  addBox(group, 2.5, 0.14, 0.68, 0, PLINTH_HEIGHT + 1.08, 1.02, P.timberRoofLight);
-  addBox(group, 2.44, 0.12, 0.36, 0, PLINTH_HEIGHT + 1.2, 0.88, P.timberRoofMid);
 
-  // Front door & ground-floor windows under porch
-  addBox(group, 0.52, 0.86, 0.1, 0, PLINTH_HEIGHT + 0.52, 0.73, P.doorWoodDark, {
+  // Covered front porch (+Z side, reaching to z = +1.48)
+  addBox(group, 2.54, 0.14, 0.66, 0, PLINTH_HEIGHT + 0.07, 1.11, P.doorWoodDark, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+  // Stone entrance step flush with entrance anchor
+  addBox(group, 0.82, 0.1, 0.2, 0, PLINTH_HEIGHT + 0.05, 1.38, P.plinthStone, {
+    outline: true,
+    outlineCollector: outlines,
     castShadow: false,
   });
-  addFramedWindow(group, -0.78, PLINTH_HEIGHT + 0.62, 0.73, 0.3, 0.34, 'z', 1);
-  addFramedWindow(group, 0.78, PLINTH_HEIGHT + 0.62, 0.73, 0.3, 0.34, 'z', 1);
+  // 4 square porch posts
+  for (const px of [-1.18, -0.46, 0.46, 1.18]) {
+    addBox(group, 0.11, 0.96, 0.11, px, PLINTH_HEIGHT + 0.62, 1.36, P.timberBeam, {
+      outline: true,
+      outlineCollector: outlines,
+    });
+  }
+  // Porch top/bottom railings & vertical balusters (left & right of entrance)
+  for (const side of [-1, 1] as const) {
+    const railX = side * 0.82;
+    addBox(group, 0.66, 0.06, 0.08, railX, PLINTH_HEIGHT + 0.44, 1.36, P.doorWood, { castShadow: false });
+    addBox(group, 0.66, 0.06, 0.08, railX, PLINTH_HEIGHT + 0.18, 1.36, P.doorWood, { castShadow: false });
+    for (const bx of [-0.2, 0, 0.2]) {
+      addBox(group, 0.05, 0.24, 0.05, railX + bx, PLINTH_HEIGHT + 0.31, 1.36, P.doorWood, { castShadow: false });
+    }
+    // Side porch railing return
+    addBox(group, 0.07, 0.28, 0.52, side * 1.18, PLINTH_HEIGHT + 0.3, 1.06, P.doorWood, { castShadow: false });
+  }
+  // 2-tier sloped dark-timber porch roof
+  addBox(group, 2.74, 0.14, 0.72, 0, PLINTH_HEIGHT + 1.12, 1.12, P.timberRoofLight, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+  addBox(group, 2.66, 0.12, 0.38, 0, PLINTH_HEIGHT + 1.24, 0.96, P.timberRoofMid, {
+    outline: true,
+    outlineCollector: outlines,
+  });
 
-  // Upper floor windows (front & sides)
-  addFramedWindow(group, -0.78, PLINTH_HEIGHT + 1.72, 0.78, 0.32, 0.36, 'z', 1);
-  addFramedWindow(group, 0.78, PLINTH_HEIGHT + 1.72, 0.78, 0.32, 0.36, 'z', 1);
-  addFramedWindow(group, -1.19, PLINTH_HEIGHT + 1.72, -0.55, 0.3, 0.34, 'x', -1);
-  addFramedWindow(group, 1.19, PLINTH_HEIGHT + 1.72, -0.55, 0.3, 0.34, 'x', 1);
+  // Front (+Z) recessed door & windows (ground + upper)
+  addRecessedDoor(group, 0, PLINTH_HEIGHT + 0.12, 0.78, 0.54, 0.86, 1, {
+    doorColor: P.doorWoodDark,
+    frameColor: P.timberBeam,
+  });
+  addFramedWindow(group, -0.84, PLINTH_HEIGHT + 0.64, 0.78, 0.34, 0.36, 'z', 1, P.timberBeam);
+  addFramedWindow(group, 0.84, PLINTH_HEIGHT + 0.64, 0.78, 0.34, 0.36, 'z', 1, P.timberBeam);
+  addFramedWindow(group, -0.84, uBaseY + 0.56, frontUpperZ, 0.36, 0.4, 'z', 1, P.timberBeam);
+  addFramedWindow(group, 0.84, uBaseY + 0.56, frontUpperZ, 0.36, 0.4, 'z', 1, P.timberBeam);
 
-  // Gable wall infill + steep dark-brown layered roof
-  addBox(group, 1.9, 0.3, 1.88, 0, 2.72, -0.2, P.plasterCream);
-  addBox(group, 1.28, 0.3, 1.88, 0, 3.02, -0.2, P.plasterCream);
-  addBox(group, 0.64, 0.28, 1.88, 0, 3.31, -0.2, P.plasterCream);
+  // Back (-Z) facade: rear door, ground windows, and upper windows
+  addBox(group, 0.64, 0.1, 0.22, 0, PLINTH_HEIGHT + 0.05, -1.36, P.plinthStone, { castShadow: false });
+  addRecessedDoor(group, 0, PLINTH_HEIGHT + 0.08, -1.26, 0.48, 0.84, -1, {
+    doorColor: P.doorWoodDark,
+    frameColor: P.timberBeam,
+  });
+  addFramedWindow(group, -0.82, PLINTH_HEIGHT + 0.64, -1.26, 0.34, 0.36, 'z', -1, P.timberBeam);
+  addFramedWindow(group, 0.82, PLINTH_HEIGHT + 0.64, -1.26, 0.34, 0.36, 'z', -1, P.timberBeam);
+  addFramedWindow(group, -0.84, uBaseY + 0.56, backUpperZ, 0.36, 0.4, 'z', -1, P.timberBeam);
+  addFramedWindow(group, 0.84, uBaseY + 0.56, backUpperZ, 0.36, 0.4, 'z', -1, P.timberBeam);
 
-  const roofLayers: readonly { w: number; h: number; y: number; color: number }[] = [
-    { w: 2.68, h: 0.28, y: 2.66, color: P.timberRoofLight },
-    { w: 2.2, h: 0.28, y: 2.94, color: P.timberRoofMid },
-    { w: 1.68, h: 0.28, y: 3.22, color: P.timberRoofLight },
-    { w: 1.14, h: 0.28, y: 3.5, color: P.timberRoofDark },
-    { w: 0.6, h: 0.24, y: 3.76, color: P.timberRoofDark },
-  ];
-  for (const layer of roofLayers) {
-    addBox(group, layer.w, layer.h, 2.34, 0, layer.y, -0.18, layer.color, { roughness: 0.88 });
+  // Left (-X) & Right (+X) side windows (2 ground + 2 upper per side)
+  for (const sz of [-0.72, 0.22]) {
+    addFramedWindow(group, -gW / 2, PLINTH_HEIGHT + 0.64, sz, 0.32, 0.36, 'x', -1, P.timberBeam);
+    addFramedWindow(group, gW / 2, PLINTH_HEIGHT + 0.64, sz, 0.32, 0.36, 'x', 1, P.timberBeam);
+    addFramedWindow(group, -uW / 2, uBaseY + 0.56, sz, 0.34, 0.38, 'x', -1, P.timberBeam);
+    addFramedWindow(group, uW / 2, uBaseY + 0.56, sz, 0.34, 0.38, 'x', 1, P.timberBeam);
   }
 
-  return finalizeBuilding(group, 3.88);
+  // Stepped plaster gable walls (front & back) + gable attic windows
+  const roofStartY = eavesY + 0.07;
+  addBox(group, 2.2, 0.3, uD - 0.06, 0, roofStartY + 0.15, gZ, P.plasterCream);
+  addBox(group, 1.62, 0.3, uD - 0.06, 0, roofStartY + 0.45, gZ, P.plasterCream);
+  addBox(group, 1.04, 0.3, uD - 0.06, 0, roofStartY + 0.75, gZ, P.plasterCream);
+  addBox(group, 0.48, 0.24, uD - 0.06, 0, roofStartY + 1.02, gZ, P.plasterCream);
+  addFramedWindow(group, 0, roofStartY + 0.36, gZ + uD / 2 - 0.02, 0.34, 0.34, 'z', 1, {
+    sillColor: P.timberBeam,
+    mullion: false,
+  });
+  addFramedWindow(group, 0, roofStartY + 0.36, gZ - uD / 2 + 0.02, 0.34, 0.34, 'z', -1, {
+    sillColor: P.timberBeam,
+    mullion: false,
+  });
+
+  // 6-layer steep dark-brown voxel gable roof with overhang (z: [-1.48, 1.02])
+  const roofLayers: readonly { w: number; h: number; y: number; color: number }[] = [
+    { w: 2.94, h: 0.25, y: roofStartY + 0.12, color: P.timberRoofLight },
+    { w: 2.48, h: 0.25, y: roofStartY + 0.37, color: P.timberRoofMid },
+    { w: 2.0, h: 0.25, y: roofStartY + 0.62, color: P.timberRoofLight },
+    { w: 1.5, h: 0.25, y: roofStartY + 0.87, color: P.timberRoofDark },
+    { w: 1.0, h: 0.24, y: roofStartY + 1.11, color: P.timberRoofMid },
+    { w: 0.52, h: 0.22, y: roofStartY + 1.34, color: P.timberRoofDark },
+  ];
+  for (const layer of roofLayers) {
+    addBox(group, layer.w, layer.h, 2.5, 0, layer.y, gZ, layer.color, {
+      roughness: 0.88,
+      outline: true,
+      outlineCollector: outlines,
+    });
+  }
+  // Ridge cap
+  addBox(group, 0.22, 0.12, 2.5, 0, roofStartY + 1.5, gZ, P.timberRoofDark, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+
+  return finalizeBuilding(group, roofStartY + 1.58, outlines);
 }
 
 /**
  * 3. Stepped-Gable Townhouse (`stepped_townhouse`) — Building C in reference.
- * Cream facade, twin stepped Dutch-style gables, clean taller vertical emphasis,
- * simple dark-framed windows and wooden door.
+ * Tall two-story cream facade split into twin bays, crisp stepped multi-box Dutch gables on
+ * both front and back with stone coping, pitched tan roofs, and tall recessed windows on all 4 sides.
  */
 export function buildSteppedTownhouse(): BuildingBuildResult {
   const group = new THREE.Group();
   group.name = 'model_stepped_townhouse';
-  addSharedPlinth(group, P.plinthStone);
+  const outlines = createOutlineCollector();
+  addSharedPlinth(group, outlines, P.plinthStone);
 
-  // Main two-story cream facade
-  addBox(group, 2.36, 2.26, 2.16, 0, PLINTH_HEIGHT + 1.13, -0.02, P.plasterIvory);
-  // Subtle stone stringcourses between stories and at cornice
-  addBox(group, 2.42, 0.08, 2.22, 0, PLINTH_HEIGHT + 1.14, -0.02, P.gableCoping);
-  addBox(group, 2.42, 0.09, 2.22, 0, PLINTH_HEIGHT + 2.26, -0.02, P.gableCoping);
+  // Two-story ivory facade mass (x: [-1.29, 1.29], z: [-1.18, 1.14])
+  const bodyW = 2.58;
+  const bodyH = 2.38;
+  const bodyD = 2.32;
+  const bodyZ = -0.02;
+  addBox(group, bodyW, bodyH, bodyD, 0, PLINTH_HEIGHT + bodyH / 2, bodyZ, P.plasterIvory, {
+    outline: true,
+    outlineCollector: outlines,
+  });
 
-  // Twin stepped gables (left bay centered at x = -0.59, right bay centered at x = +0.59)
-  const bayOffsets = [-0.59, 0.59];
+  // Stone base plinth molding, mid-floor stringcourse, cornice, and bay pilasters
+  addBox(group, bodyW + 0.08, 0.09, bodyD + 0.08, 0, PLINTH_HEIGHT + 1.2, bodyZ, P.gableCoping, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+  addBox(group, bodyW + 0.1, 0.1, bodyD + 0.1, 0, PLINTH_HEIGHT + bodyH, bodyZ, P.gableCoping, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+  addCornerPilasters(group, bodyW / 2 - 0.02, bodyD / 2 - 0.02, bodyZ, PLINTH_HEIGHT, bodyH, 0.12, P.gableCoping);
+  // Central bay divider pilaster (front & back)
+  addBox(group, 0.12, bodyH, 0.08, 0, PLINTH_HEIGHT + bodyH / 2, bodyZ + bodyD / 2 + 0.01, P.gableCoping, { castShadow: false });
+  addBox(group, 0.12, bodyH, 0.08, 0, PLINTH_HEIGHT + bodyH / 2, bodyZ - bodyD / 2 - 0.01, P.gableCoping, { castShadow: false });
+
+  // Twin stepped gables on BOTH front (+Z) and back (-Z) with coping caps + pitched tan roofs
+  const bayOffsets = [-0.64, 0.64];
+  const gableStartY = PLINTH_HEIGHT + bodyH + 0.05;
   const gableSteps: readonly { w: number; h: number; y: number }[] = [
-    { w: 1.14, h: 0.3, y: 2.66 },
-    { w: 0.86, h: 0.3, y: 2.96 },
-    { w: 0.58, h: 0.3, y: 3.26 },
-    { w: 0.32, h: 0.28, y: 3.55 },
+    { w: 1.24, h: 0.3, y: gableStartY + 0.15 },
+    { w: 0.94, h: 0.3, y: gableStartY + 0.45 },
+    { w: 0.64, h: 0.3, y: gableStartY + 0.75 },
+    { w: 0.34, h: 0.28, y: gableStartY + 1.04 },
   ];
+
+  const frontParapetZ = bodyZ + bodyD / 2 - 0.1;
+  const backParapetZ = bodyZ - bodyD / 2 + 0.1;
 
   for (const bx of bayOffsets) {
     for (let i = 0; i < gableSteps.length; i++) {
       const step = gableSteps[i]!;
-      // Front stepped parapet wall
-      addBox(group, step.w, step.h, 0.2, bx, step.y, 0.98, P.plasterIvory);
-      // Light coping cap on each step
-      addBox(group, step.w + 0.06, 0.06, 0.24, bx, step.y + step.h / 2 + 0.02, 0.98, P.gableCoping, {
+      // Front stepped parapet wall + overhanging stone coping
+      addBox(group, step.w, step.h, 0.22, bx, step.y, frontParapetZ, P.plasterIvory, {
+        outline: true,
+        outlineCollector: outlines,
+      });
+      addBox(group, step.w + 0.06, 0.06, 0.26, bx, step.y + step.h / 2 + 0.03, frontParapetZ, P.gableCoping, {
         castShadow: false,
       });
-      // Rear stepped parapet wall
-      addBox(group, step.w, step.h, 0.2, bx, step.y, -1.02, P.plasterIvory);
-      // Warm tan pitched roof mass behind the front stepped gable
+      // Back stepped parapet wall + overhanging stone coping
+      addBox(group, step.w, step.h, 0.22, bx, step.y, backParapetZ, P.plasterIvory, {
+        outline: true,
+        outlineCollector: outlines,
+      });
+      addBox(group, step.w + 0.06, 0.06, 0.26, bx, step.y + step.h / 2 + 0.03, backParapetZ, P.gableCoping, {
+        castShadow: false,
+      });
+      // Stepped warm-tan pitched roof between the front and back gables
       addBox(
         group,
         step.w - 0.08,
         step.h,
-        1.84,
+        bodyD - 0.44,
         bx,
         step.y - 0.03,
-        -0.02,
+        bodyZ,
         i % 2 === 0 ? P.gableRoofLight : P.gableRoofMid,
-        { roughness: 0.88 },
+        { roughness: 0.88, outline: true, outlineCollector: outlines },
       );
     }
+    // Small attic gable windows on front & back
+    addFramedWindow(group, bx, gableStartY + 0.32, frontParapetZ + 0.11, 0.26, 0.3, 'z', 1, {
+      mullion: false,
+      sillColor: P.gableCoping,
+    });
+    addFramedWindow(group, bx, gableStartY + 0.32, backParapetZ - 0.11, 0.26, 0.3, 'z', -1, {
+      mullion: false,
+      sillColor: P.gableCoping,
+    });
   }
 
-  // Front entrance door + stone steps aligned to front entrance anchor
-  addBox(group, 0.66, 0.12, 0.28, 0, PLINTH_HEIGHT + 0.06, 1.2, P.gableCoping, {
+  // Front (+Z) entrance steps, recessed door, and tall framed windows
+  addBox(group, 0.78, 0.14, 0.34, 0, PLINTH_HEIGHT + 0.07, 1.29, P.gableCoping, {
+    outline: true,
+    outlineCollector: outlines,
     castShadow: false,
   });
-  addBox(group, 0.52, 0.88, 0.1, 0, PLINTH_HEIGHT + 0.48, 1.07, P.doorWood, { castShadow: false });
+  addRecessedDoor(group, 0, PLINTH_HEIGHT + 0.12, bodyZ + bodyD / 2, 0.54, 0.9, 1, {
+    doorColor: P.doorWood,
+    frameColor: P.gableCoping,
+  });
+  addFramedWindow(group, -0.78, PLINTH_HEIGHT + 0.64, bodyZ + bodyD / 2, 0.36, 0.48, 'z', 1, {
+    sillColor: P.gableCoping,
+    lintelColor: P.gableCoping,
+  });
+  addFramedWindow(group, 0.78, PLINTH_HEIGHT + 0.64, bodyZ + bodyD / 2, 0.36, 0.48, 'z', 1, {
+    sillColor: P.gableCoping,
+    lintelColor: P.gableCoping,
+  });
+  addFramedWindow(group, -0.64, PLINTH_HEIGHT + 1.76, bodyZ + bodyD / 2, 0.4, 0.52, 'z', 1, {
+    sillColor: P.gableCoping,
+    lintelColor: P.gableCoping,
+  });
+  addFramedWindow(group, 0.64, PLINTH_HEIGHT + 1.76, bodyZ + bodyD / 2, 0.4, 0.52, 'z', 1, {
+    sillColor: P.gableCoping,
+    lintelColor: P.gableCoping,
+  });
 
-  // Clean window grid: 2 flanking ground floor, 2 upper floor, 2 attic gable windows
-  addFramedWindow(group, -0.74, PLINTH_HEIGHT + 0.6, 1.07, 0.32, 0.42, 'z', 1);
-  addFramedWindow(group, 0.74, PLINTH_HEIGHT + 0.6, 1.07, 0.32, 0.42, 'z', 1);
-  addFramedWindow(group, -0.59, PLINTH_HEIGHT + 1.66, 1.07, 0.34, 0.46, 'z', 1);
-  addFramedWindow(group, 0.59, PLINTH_HEIGHT + 1.66, 1.07, 0.34, 0.46, 'z', 1);
+  // Back (-Z) facade: rear stoop, door, and symmetrical 2-story windows
+  addBox(group, 0.66, 0.1, 0.24, 0, PLINTH_HEIGHT + 0.05, bodyZ - bodyD / 2 - 0.12, P.gableCoping, {
+    castShadow: false,
+  });
+  addRecessedDoor(group, 0, PLINTH_HEIGHT + 0.08, bodyZ - bodyD / 2, 0.48, 0.86, -1, {
+    doorColor: P.doorWood,
+    frameColor: P.gableCoping,
+  });
+  addFramedWindow(group, -0.78, PLINTH_HEIGHT + 0.64, bodyZ - bodyD / 2, 0.36, 0.48, 'z', -1, {
+    sillColor: P.gableCoping,
+    lintelColor: P.gableCoping,
+  });
+  addFramedWindow(group, 0.78, PLINTH_HEIGHT + 0.64, bodyZ - bodyD / 2, 0.36, 0.48, 'z', -1, {
+    sillColor: P.gableCoping,
+    lintelColor: P.gableCoping,
+  });
+  addFramedWindow(group, -0.64, PLINTH_HEIGHT + 1.76, bodyZ - bodyD / 2, 0.4, 0.52, 'z', -1, {
+    sillColor: P.gableCoping,
+    lintelColor: P.gableCoping,
+  });
+  addFramedWindow(group, 0.64, PLINTH_HEIGHT + 1.76, bodyZ - bodyD / 2, 0.4, 0.52, 'z', -1, {
+    sillColor: P.gableCoping,
+    lintelColor: P.gableCoping,
+  });
 
-  // Side windows
-  addFramedWindow(group, -1.18, PLINTH_HEIGHT + 0.6, 0.42, 0.32, 0.4, 'x', -1);
-  addFramedWindow(group, -1.18, PLINTH_HEIGHT + 1.66, 0.42, 0.32, 0.44, 'x', -1);
-  addFramedWindow(group, 1.18, PLINTH_HEIGHT + 0.6, 0.42, 0.32, 0.4, 'x', 1);
-  addFramedWindow(group, 1.18, PLINTH_HEIGHT + 1.66, 0.42, 0.32, 0.44, 'x', 1);
+  // Left (-X) & Right (+X) side facades: 2x2 tall windows per side
+  for (const sz of [-0.54, 0.48]) {
+    addFramedWindow(group, -bodyW / 2, PLINTH_HEIGHT + 0.64, sz, 0.34, 0.46, 'x', -1, {
+      sillColor: P.gableCoping,
+      lintelColor: P.gableCoping,
+    });
+    addFramedWindow(group, -bodyW / 2, PLINTH_HEIGHT + 1.76, sz, 0.34, 0.5, 'x', -1, {
+      sillColor: P.gableCoping,
+      lintelColor: P.gableCoping,
+    });
+    addFramedWindow(group, bodyW / 2, PLINTH_HEIGHT + 0.64, sz, 0.34, 0.46, 'x', 1, {
+      sillColor: P.gableCoping,
+      lintelColor: P.gableCoping,
+    });
+    addFramedWindow(group, bodyW / 2, PLINTH_HEIGHT + 1.76, sz, 0.34, 0.5, 'x', 1, {
+      sillColor: P.gableCoping,
+      lintelColor: P.gableCoping,
+    });
+  }
 
-  return finalizeBuilding(group, 3.74);
+  return finalizeBuilding(group, gableStartY + 1.24, outlines);
 }
 
 /**
@@ -265,18 +574,27 @@ const BAKERY_GLYPHS: Readonly<Record<string, readonly string[]>> = {
   Y: ['101', '101', '010', '010', '010'],
 };
 
-function addProceduralBakerySign(parent: THREE.Group, y: number, z: number): void {
+function addProceduralBakerySign(
+  parent: THREE.Group,
+  outlines: number[],
+  y: number,
+  z: number,
+): void {
   const signGroup = new THREE.Group();
   signGroup.name = 'cosmetic_bakery_sign';
   parent.add(signGroup);
 
-  // Wooden signboard frame & warm cream backing mounted flush on facade
-  addBox(signGroup, 1.84, 0.42, 0.1, 0, y, z, P.bakerySignWood, { castShadow: false });
-  addBox(signGroup, 1.7, 0.3, 0.08, 0, y, z + 0.03, P.bakerySignFace, { castShadow: false });
+  // Wooden signboard frame (outlined) & warm cream backing mounted flush on facade
+  addBox(signGroup, 2.04, 0.44, 0.11, 0, y, z, P.bakerySignWood, {
+    castShadow: false,
+    outline: true,
+    outlineCollector: outlines,
+  });
+  addBox(signGroup, 1.88, 0.32, 0.08, 0, y, z + 0.03, P.bakerySignFace, { castShadow: false });
 
-  // Procedural voxel letters "BAKERY" (pure BoxGeometry)
+  // Procedural voxel letters "BAKERY" (pure BoxGeometry, unoutlined)
   const word = 'BAKERY';
-  const pixel = 0.044;
+  const pixel = 0.048;
   const letterCols = 3;
   const letterGap = 1.5;
   const totalUnits = word.length * letterCols + (word.length - 1) * letterGap;
@@ -299,7 +617,7 @@ function addProceduralBakerySign(parent: THREE.Group, y: number, z: number): voi
             0.04,
             startX + (baseCol + c) * pixel,
             topY - r * pixel,
-            z + 0.075,
+            z + 0.08,
             P.bakerySignText,
             { castShadow: false },
           );
@@ -311,204 +629,452 @@ function addProceduralBakerySign(parent: THREE.Group, y: number, z: number): voi
 
 /**
  * 4. Bakery Storefront (`bakery_shop`) — Building D in reference.
- * Warm tan walls, low flat roof with parapet, red-and-white striped awning,
- * separate cosmetic procedural "BAKERY" facade sign, shop windows, distinct from vertex badge.
+ * Warm tan walls with corner pilasters, flat roof with 4-sided parapet & coping,
+ * multi-box red-and-white striped sloped awning, separate cosmetic "BAKERY" sign,
+ * and full 360° shopfront windows & rear service door.
  */
 export function buildBakeryShop(): BuildingBuildResult {
   const group = new THREE.Group();
   group.name = 'model_bakery_shop';
-  addSharedPlinth(group, P.plinthStone);
+  const outlines = createOutlineCollector();
+  addSharedPlinth(group, outlines, P.plinthStone);
 
-  // Warm tan storefront block
-  addBox(group, 2.38, 1.88, 2.18, 0, PLINTH_HEIGHT + 0.94, -0.04, P.plasterTan);
-  // Subtle lower dado trim
-  addBox(group, 2.42, 0.14, 2.22, 0, PLINTH_HEIGHT + 0.07, -0.04, P.plasterTanDark);
+  // Main warm-tan storefront block (x: [-1.28, 1.28], z: [-1.24, 1.1])
+  const bodyW = 2.56;
+  const bodyH = 1.98;
+  const bodyD = 2.34;
+  const bodyZ = -0.07;
+  addBox(group, bodyW, bodyH, bodyD, 0, PLINTH_HEIGHT + bodyH / 2, bodyZ, P.plasterTan, {
+    outline: true,
+    outlineCollector: outlines,
+  });
 
-  // Flat roof parapet walls (4 sides around recessed roof deck)
-  const parapetY = PLINTH_HEIGHT + 1.98;
-  addBox(group, 2.48, 0.22, 0.16, 0, parapetY, 1.0, P.plasterTanDark);
-  addBox(group, 2.48, 0.22, 0.16, 0, parapetY, -1.08, P.plasterTanDark);
-  addBox(group, 0.16, 0.22, 2.08, -1.16, parapetY, -0.04, P.plasterTanDark);
-  addBox(group, 0.16, 0.22, 2.08, 1.16, parapetY, -0.04, P.plasterTanDark);
-  // Recessed flat roof deck
-  addBox(group, 2.18, 0.08, 1.94, 0, PLINTH_HEIGHT + 1.89, -0.04, P.brickRoofDeck);
+  // Lower dado base trim, corner pilasters, and upper cornice molding
+  addBox(group, bodyW + 0.08, 0.16, bodyD + 0.08, 0, PLINTH_HEIGHT + 0.08, bodyZ, P.plasterTanDark);
+  addCornerPilasters(group, bodyW / 2 - 0.01, bodyD / 2 - 0.01, bodyZ, PLINTH_HEIGHT + 0.16, bodyH - 0.16, 0.14, P.plasterTanDark);
+  addBox(group, bodyW + 0.14, 0.1, bodyD + 0.14, 0, PLINTH_HEIGHT + bodyH + 0.03, bodyZ, P.plasterTanDark, {
+    outline: true,
+    outlineCollector: outlines,
+  });
 
-  // Striped red-and-white awning across the front (+Z)
-  const stripeCount = 9;
-  const awningWidth = 2.16;
+  // 4-sided flat roof parapet walls + light stone coping + recessed roof deck
+  const parapetY = PLINTH_HEIGHT + bodyH + 0.18;
+  addBox(group, bodyW + 0.08, 0.22, 0.18, 0, parapetY, bodyZ + bodyD / 2 - 0.06, P.plasterTanDark, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+  addBox(group, bodyW + 0.08, 0.22, 0.18, 0, parapetY, bodyZ - bodyD / 2 + 0.06, P.plasterTanDark, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+  addBox(group, 0.18, 0.22, bodyD - 0.12, -bodyW / 2 + 0.04, parapetY, bodyZ, P.plasterTanDark, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+  addBox(group, 0.18, 0.22, bodyD - 0.12, bodyW / 2 - 0.04, parapetY, bodyZ, P.plasterTanDark, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+  // Recessed roof deck + rooftop vent/skylight box
+  addBox(group, bodyW - 0.26, 0.08, bodyD - 0.26, 0, PLINTH_HEIGHT + bodyH + 0.02, bodyZ, P.brickRoofDeck);
+  addBox(group, 0.56, 0.22, 0.52, -0.46, PLINTH_HEIGHT + bodyH + 0.17, -0.42, P.waterTankBody, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+  addBox(group, 0.62, 0.06, 0.58, -0.46, PLINTH_HEIGHT + bodyH + 0.3, -0.42, P.brickParapet);
+
+  // Multi-box red-and-white striped sloped awning across front (+Z, reaching z = +1.44)
+  const stripeCount = 11;
+  const awningWidth = 2.36;
   const stripeW = awningWidth / stripeCount;
   for (let i = 0; i < stripeCount; i++) {
     const sx = -awningWidth / 2 + stripeW * (i + 0.5);
     const color = i % 2 === 0 ? P.bakeryAwningRed : P.bakeryAwningWhite;
-    // Upper awning tier
-    addBox(group, stripeW, 0.14, 0.24, sx, PLINTH_HEIGHT + 1.24, 1.13, color);
-    // Lower sloped awning tier (stays strictly inside shared 1.4 half-footprint)
-    addBox(group, stripeW, 0.16, 0.24, sx, PLINTH_HEIGHT + 1.12, 1.26, color);
+    addBox(group, stripeW, 0.14, 0.24, sx, PLINTH_HEIGHT + 1.32, 1.19, color);
+    addBox(group, stripeW, 0.15, 0.24, sx, PLINTH_HEIGHT + 1.2, 1.32, color);
+    // Scalloped front valance drop
+    addBox(group, stripeW, 0.1, 0.06, sx, PLINTH_HEIGHT + 1.1, 1.42, color, { castShadow: false });
   }
-
-  // Separate cosmetic "BAKERY" facade signboard above the awning
-  addProceduralBakerySign(group, PLINTH_HEIGHT + 1.62, 1.06);
-
-  // Storefront entrance door (centered on entrance anchor) + wide display windows
-  addBox(group, 0.58, 0.96, 0.1, 0, PLINTH_HEIGHT + 0.48, 1.06, P.doorWood, { castShadow: false });
-  addBox(group, 0.36, 0.42, 0.06, 0, PLINTH_HEIGHT + 0.66, 1.1, P.windowGlass, {
+  // Awning top header beam & side brackets (outlined so awning silhouette pops cleanly)
+  addBox(group, awningWidth + 0.06, 0.07, 0.1, 0, PLINTH_HEIGHT + 1.41, 1.13, P.bakerySignWood, {
+    outline: true,
+    outlineCollector: outlines,
     castShadow: false,
   });
-  addFramedWindow(group, -0.74, PLINTH_HEIGHT + 0.56, 1.06, 0.58, 0.52, 'z', 1, P.bakerySignWood);
-  addFramedWindow(group, 0.74, PLINTH_HEIGHT + 0.56, 1.06, 0.58, 0.52, 'z', 1, P.bakerySignWood);
+  for (const bx of [-awningWidth / 2 - 0.02, awningWidth / 2 + 0.02]) {
+    addBox(group, 0.06, 0.22, 0.34, bx, PLINTH_HEIGHT + 1.18, 1.26, P.bakerySignWood, { castShadow: false });
+  }
 
-  // Side shop windows (no duplicated vertex label on sides!)
-  addFramedWindow(group, -1.19, PLINTH_HEIGHT + 0.78, 0.18, 0.48, 0.46, 'x', -1);
-  addFramedWindow(group, 1.19, PLINTH_HEIGHT + 0.78, 0.18, 0.48, 0.46, 'x', 1);
+  // Separate cosmetic "BAKERY" facade signboard above the awning (strictly below roofTopY)
+  addProceduralBakerySign(group, outlines, PLINTH_HEIGHT + 1.72, 1.12);
 
-  return finalizeBuilding(group, parapetY + 0.12);
+  // Front (+Z) shopfront entrance door + step + wide display windows
+  addBox(group, 0.72, 0.1, 0.34, 0, PLINTH_HEIGHT + 0.05, 1.28, P.plinthStoneCool, {
+    castShadow: false,
+  });
+  addRecessedDoor(group, 0, PLINTH_HEIGHT + 0.08, 1.1, 0.56, 0.96, 1, {
+    doorColor: P.doorWood,
+    frameColor: P.bakerySignWood,
+    glassWindow: true,
+  });
+  addFramedWindow(group, -0.78, PLINTH_HEIGHT + 0.6, 1.1, 0.62, 0.56, 'z', 1, {
+    sillColor: P.bakerySignWood,
+    frameColor: P.windowFrame,
+  });
+  addFramedWindow(group, 0.78, PLINTH_HEIGHT + 0.6, 1.1, 0.62, 0.56, 'z', 1, {
+    sillColor: P.bakerySignWood,
+    frameColor: P.windowFrame,
+  });
+
+  // Back (-Z) service door with small awning hood + rear bakery windows
+  addBox(group, 0.66, 0.1, 0.22, -0.58, PLINTH_HEIGHT + 0.05, bodyZ - bodyD / 2 - 0.11, P.plinthStoneCool, {
+    castShadow: false,
+  });
+  addRecessedDoor(group, -0.58, PLINTH_HEIGHT + 0.08, bodyZ - bodyD / 2, 0.5, 0.9, -1, {
+    doorColor: P.doorWoodDark,
+    frameColor: P.bakerySignWood,
+  });
+  addBox(group, 0.72, 0.09, 0.24, -0.58, PLINTH_HEIGHT + 1.12, bodyZ - bodyD / 2 - 0.12, P.bakerySignWood, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+  addFramedWindow(group, 0.58, PLINTH_HEIGHT + 0.72, bodyZ - bodyD / 2, 0.56, 0.48, 'z', -1, {
+    sillColor: P.bakerySignWood,
+  });
+
+  // Left (-X) & Right (+X) side shop windows (zero duplicated vertex labels!)
+  for (const sz of [-0.56, 0.42]) {
+    addFramedWindow(group, -bodyW / 2, PLINTH_HEIGHT + 0.76, sz, 0.48, 0.5, 'x', -1, {
+      sillColor: P.bakerySignWood,
+    });
+    addFramedWindow(group, bodyW / 2, PLINTH_HEIGHT + 0.76, sz, 0.48, 0.5, 'x', 1, {
+      sillColor: P.bakerySignWood,
+    });
+  }
+
+  return finalizeBuilding(group, parapetY + 0.16, outlines);
 }
 
 /**
- * 5. Red-Brick Apartment (`brick_apartment`) — Right-side multi-story building in reference.
- * Three-story rectangular warm red-brick facade, regular 3x3 window grid, flat roof with
- * stone parapet, rooftop water tank, and small stairwell/vent bulkhead.
+ * 5. Red-Brick Apartment (`brick_apartment`) — Right-side 3-story building in reference.
+ * Three-story warm red-brick mass with corner quoins & floor bands, overhanging stone cornice
+ * and parapet, rooftop water tank + stairwell bulkhead, and regular window grids on all 4 faces.
  */
 export function buildBrickApartment(): BuildingBuildResult {
   const group = new THREE.Group();
   group.name = 'model_brick_apartment';
-  addSharedPlinth(group, P.plinthStoneCool);
+  const outlines = createOutlineCollector();
+  addSharedPlinth(group, outlines, P.plinthStoneCool);
 
-  // Three-story rectangular brick mass
-  const bodyH = 3.18;
-  addBox(group, 2.38, bodyH, 2.18, 0, PLINTH_HEIGHT + bodyH / 2, -0.02, P.brickMain);
+  // Three-story rectangular brick mass (x: [-1.28, 1.28], z: [-1.21, 1.17])
+  const bodyW = 2.56;
+  const bodyH = 3.42;
+  const bodyD = 2.38;
+  const bodyZ = -0.02;
+  addBox(group, bodyW, bodyH, bodyD, 0, PLINTH_HEIGHT + bodyH / 2, bodyZ, P.brickMain, {
+    outline: true,
+    outlineCollector: outlines,
+  });
 
-  // Subtle horizontal brick/stone floor bands
-  addBox(group, 2.44, 0.1, 2.24, 0, PLINTH_HEIGHT + 1.08, -0.02, P.brickTrim);
-  addBox(group, 2.44, 0.1, 2.24, 0, PLINTH_HEIGHT + 2.14, -0.02, P.brickTrim);
+  // Brick corner pilasters & horizontal floor belt courses
+  addCornerPilasters(group, bodyW / 2 - 0.01, bodyD / 2 - 0.01, bodyZ, PLINTH_HEIGHT, bodyH, 0.14, P.brickTrim);
+  addBox(group, bodyW + 0.08, 0.1, bodyD + 0.08, 0, PLINTH_HEIGHT + 1.14, bodyZ, P.brickTrim);
+  addBox(group, bodyW + 0.08, 0.1, bodyD + 0.08, 0, PLINTH_HEIGHT + 2.28, bodyZ, P.brickTrim);
 
-  // Crisp light-stone rooftop cornice & parapet
-  const parapetY = PLINTH_HEIGHT + bodyH + 0.14;
-  addBox(group, 2.52, 0.12, 2.32, 0, PLINTH_HEIGHT + bodyH + 0.04, -0.02, P.brickParapet);
-  addBox(group, 2.46, 0.18, 0.16, 0, parapetY + 0.04, 1.02, P.brickParapet);
-  addBox(group, 2.46, 0.18, 0.16, 0, parapetY + 0.04, -1.06, P.brickParapet);
-  addBox(group, 0.16, 0.18, 2.08, -1.15, parapetY + 0.04, -0.02, P.brickParapet);
-  addBox(group, 0.16, 0.18, 2.08, 1.15, parapetY + 0.04, -0.02, P.brickParapet);
-  // Recessed flat roof surface
-  addBox(group, 2.16, 0.08, 1.94, 0, PLINTH_HEIGHT + bodyH + 0.02, -0.02, P.brickRoofDeck);
-
-  // Rooftop water tank (back-left) built from stacked voxel boxes
+  // Crisp overhanging light-stone cornice & 4-sided parapet
+  const corniceY = PLINTH_HEIGHT + bodyH + 0.06;
+  const parapetY = corniceY + 0.17;
+  addBox(group, bodyW + 0.18, 0.14, bodyD + 0.18, 0, corniceY, bodyZ, P.brickParapet, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+  addBox(group, bodyW + 0.08, 0.2, 0.18, 0, parapetY, bodyZ + bodyD / 2 - 0.05, P.brickParapet, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+  addBox(group, bodyW + 0.08, 0.2, 0.18, 0, parapetY, bodyZ - bodyD / 2 + 0.05, P.brickParapet, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+  addBox(group, 0.18, 0.2, bodyD - 0.12, -bodyW / 2 + 0.04, parapetY, bodyZ, P.brickParapet, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+  addBox(group, 0.18, 0.2, bodyD - 0.12, bodyW / 2 - 0.04, parapetY, bodyZ, P.brickParapet, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+  // Recessed flat roof deck
   const roofDeckY = PLINTH_HEIGHT + bodyH + 0.06;
+  addBox(group, bodyW - 0.28, 0.08, bodyD - 0.28, 0, roofDeckY - 0.02, bodyZ, P.brickRoofDeck);
+
+  // Multi-box rooftop water tank (back-left) on 4 support legs
+  const tankX = -0.62;
+  const tankZ = -0.38;
   for (const [lx, lz] of [
-    [-0.72, -0.48],
-    [-0.44, -0.48],
-    [-0.72, -0.2],
-    [-0.44, -0.2],
+    [-0.16, -0.16],
+    [0.16, -0.16],
+    [-0.16, 0.16],
+    [0.16, 0.16],
   ] as const) {
-    addBox(group, 0.08, 0.24, 0.08, lx, roofDeckY + 0.12, lz, P.waterTankBand);
+    addBox(group, 0.08, 0.28, 0.08, tankX + lx, roofDeckY + 0.14, tankZ + lz, P.waterTankBand);
   }
-  addBox(group, 0.48, 0.52, 0.48, -0.58, roofDeckY + 0.5, -0.34, P.waterTankBody);
-  addBox(group, 0.52, 0.07, 0.52, -0.58, roofDeckY + 0.36, -0.34, P.waterTankBand);
-  addBox(group, 0.52, 0.07, 0.52, -0.58, roofDeckY + 0.62, -0.34, P.waterTankBand);
-  addBox(group, 0.36, 0.12, 0.36, -0.58, roofDeckY + 0.82, -0.34, P.waterTankBand);
+  addBox(group, 0.54, 0.56, 0.54, tankX, roofDeckY + 0.54, tankZ, P.waterTankBody, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+  addBox(group, 0.58, 0.07, 0.58, tankX, roofDeckY + 0.38, tankZ, P.waterTankBand);
+  addBox(group, 0.58, 0.07, 0.58, tankX, roofDeckY + 0.66, tankZ, P.waterTankBand);
+  addBox(group, 0.42, 0.12, 0.42, tankX, roofDeckY + 0.88, tankZ, P.waterTankBand, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+  addBox(group, 0.2, 0.08, 0.2, tankX, roofDeckY + 0.98, tankZ, P.waterTankBand);
 
-  // Rooftop bulkhead / stairwell structure (back-right)
-  addBox(group, 0.46, 0.48, 0.44, 0.62, roofDeckY + 0.24, -0.36, P.waterTankBody);
-  addBox(group, 0.5, 0.08, 0.48, 0.62, roofDeckY + 0.51, -0.36, P.brickParapet);
-  addBox(group, 0.28, 0.22, 0.06, 0.62, roofDeckY + 0.28, -0.13, P.rooftopVent, {
-    castShadow: false,
+  // Rooftop stairwell bulkhead (back-right) + small front-right HVAC unit
+  addBox(group, 0.52, 0.54, 0.5, 0.64, roofDeckY + 0.27, -0.4, P.waterTankBody, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+  addBox(group, 0.58, 0.08, 0.56, 0.64, roofDeckY + 0.57, -0.4, P.brickParapet, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+  addBox(group, 0.3, 0.26, 0.06, 0.64, roofDeckY + 0.28, -0.14, P.rooftopVent, { castShadow: false });
+  addBox(group, 0.42, 0.2, 0.34, 0.56, roofDeckY + 0.1, 0.46, P.rooftopVent, {
+    outline: true,
+    outlineCollector: outlines,
   });
 
-  // Stone-framed front entrance doorway + steps aligned to entrance anchor
-  addBox(group, 0.72, 0.12, 0.28, 0, PLINTH_HEIGHT + 0.06, 1.2, P.brickParapet, {
+  // Stone-framed front (+Z) entrance doorway + steps aligned to entrance anchor
+  addBox(group, 0.82, 0.12, 0.32, 0, PLINTH_HEIGHT + 0.06, 1.32, P.brickParapet, {
+    outline: true,
+    outlineCollector: outlines,
     castShadow: false,
   });
-  addBox(group, 0.68, 0.92, 0.12, 0, PLINTH_HEIGHT + 0.48, 1.09, P.brickParapet, {
+  addBox(group, 0.78, 1.0, 0.14, 0, PLINTH_HEIGHT + 0.52, bodyZ + bodyD / 2 + 0.03, P.brickParapet, {
+    outline: true,
+    outlineCollector: outlines,
     castShadow: false,
   });
-  addBox(group, 0.48, 0.8, 0.12, 0, PLINTH_HEIGHT + 0.42, 1.12, P.doorWoodDark, {
-    castShadow: false,
+  addRecessedDoor(group, 0, PLINTH_HEIGHT + 0.1, bodyZ + bodyD / 2 + 0.07, 0.5, 0.84, 1, {
+    doorColor: P.doorWoodDark,
+    frameColor: P.brickParapet,
   });
 
-  // Regular 3x3 window grid on front facade (skipping bottom-center door)
-  const floorYs = [PLINTH_HEIGHT + 0.56, PLINTH_HEIGHT + 1.62, PLINTH_HEIGHT + 2.66];
-  const colXs = [-0.74, 0, 0.74];
+  // Regular 3x3 window grids on BOTH front (+Z) and back (-Z) facades
+  const floorYs = [PLINTH_HEIGHT + 0.58, PLINTH_HEIGHT + 1.72, PLINTH_HEIGHT + 2.86];
+  const colXs = [-0.8, 0, 0.8];
   for (let f = 0; f < floorYs.length; f++) {
     for (const cx of colXs) {
-      if (f === 0 && cx === 0) continue;
-      addFramedWindow(group, cx, floorYs[f]!, 1.08, 0.34, 0.44, 'z', 1, P.brickParapet);
+      if (!(f === 0 && cx === 0)) {
+        addFramedWindow(group, cx, floorYs[f]!, bodyZ + bodyD / 2, 0.36, 0.48, 'z', 1, {
+          sillColor: P.brickParapet,
+          lintelColor: P.brickParapet,
+        });
+      }
+      if (!(f === 0 && cx === 0)) {
+        addFramedWindow(group, cx, floorYs[f]!, bodyZ - bodyD / 2, 0.36, 0.48, 'z', -1, {
+          sillColor: P.brickParapet,
+          lintelColor: P.brickParapet,
+        });
+      }
     }
   }
+  // Back (-Z) service entrance at bottom center
+  addRecessedDoor(group, 0, PLINTH_HEIGHT + 0.08, bodyZ - bodyD / 2, 0.48, 0.84, -1, {
+    doorColor: P.doorWoodDark,
+    frameColor: P.brickParapet,
+  });
 
-  // Regular 2x3 window grid on left and right side facades
-  const sideZs = [-0.46, 0.42];
+  // Regular 2x3 window grids on left (-X) and right (+X) facades
+  const sideZs = [-0.52, 0.46];
   for (const fy of floorYs) {
     for (const sz of sideZs) {
-      addFramedWindow(group, -1.19, fy, sz, 0.34, 0.44, 'x', -1, P.brickParapet);
-      addFramedWindow(group, 1.19, fy, sz, 0.34, 0.44, 'x', 1, P.brickParapet);
+      addFramedWindow(group, -bodyW / 2, fy, sz, 0.36, 0.48, 'x', -1, {
+        sillColor: P.brickParapet,
+        lintelColor: P.brickParapet,
+      });
+      addFramedWindow(group, bodyW / 2, fy, sz, 0.36, 0.48, 'x', 1, {
+        sillColor: P.brickParapet,
+        lintelColor: P.brickParapet,
+      });
     }
   }
 
-  return finalizeBuilding(group, roofDeckY + 0.9);
+  return finalizeBuilding(group, roofDeckY + 1.04, outlines);
+}
+
+/** Add a multi-box clock face (rim, white dial, 12 & 3 o'clock hands) on a tower Z face. */
+function addClockFace(
+  group: THREE.Group,
+  outlines: number[],
+  y: number,
+  z: number,
+  facingSign: 1 | -1,
+): void {
+  addBox(group, 0.68, 0.68, 0.09, 0, y, z, P.civicClockRim, {
+    castShadow: false,
+    outline: true,
+    outlineCollector: outlines,
+  });
+  addBox(group, 0.54, 0.54, 0.08, 0, y, z + 0.025 * facingSign, P.civicClockFace, { castShadow: false });
+  // 12 o'clock minute hand + 3 o'clock hour hand
+  addBox(group, 0.055, 0.22, 0.04, 0, y + 0.085, z + 0.065 * facingSign, P.civicClockRim, { castShadow: false });
+  addBox(group, 0.16, 0.055, 0.04, 0.065 * facingSign, y, z + 0.065 * facingSign, P.civicClockRim, { castShadow: false });
 }
 
 /**
  * 6. Civic Clock Hall (`clock_hall`) — Building F in reference.
- * Compact public building with warm cream & orange walls, symmetrical wings,
- * columned entrance portico with steps, and central clock tower/gable with voxel clock face.
+ * Symmetrical warm civic hall wings with stone pilasters & parapet, columned entrance portico
+ * with wide steps & flanking planter hedges, and central clock tower with front & back clock faces.
  */
 export function buildClockHall(): BuildingBuildResult {
   const group = new THREE.Group();
   group.name = 'model_clock_hall';
-  addSharedPlinth(group, P.plinthStone);
+  const outlines = createOutlineCollector();
+  addSharedPlinth(group, outlines, P.plinthStone);
 
-  // Main symmetrical civic hall wings
-  addBox(group, 2.4, 1.46, 1.9, 0, PLINTH_HEIGHT + 0.73, -0.1, P.civicWall);
-  // Crisp cream/stone cornice & parapet around wings
-  addBox(group, 2.5, 0.14, 2.02, 0, PLINTH_HEIGHT + 1.5, -0.1, P.civicStone);
-  addBox(group, 2.42, 0.12, 1.94, 0, PLINTH_HEIGHT + 1.62, -0.1, P.civicWallShade);
-  addBox(group, 2.48, 0.08, 2.0, 0, PLINTH_HEIGHT + 1.71, -0.1, P.civicStone);
+  // Main symmetrical civic hall wings (x: [-1.31, 1.31], z: [-1.14, 0.92])
+  const bodyW = 2.62;
+  const bodyH = 1.54;
+  const bodyD = 2.06;
+  const bodyZ = -0.11;
+  addBox(group, bodyW, bodyH, bodyD, 0, PLINTH_HEIGHT + bodyH / 2, bodyZ, P.civicWall, {
+    outline: true,
+    outlineCollector: outlines,
+  });
 
-  // Front civic entrance portico (+Z center)
-  addBox(group, 1.06, 0.14, 0.46, 0, PLINTH_HEIGHT + 0.07, 1.04, P.civicStone);
-  addBox(group, 0.86, 0.08, 0.22, 0, PLINTH_HEIGHT + 0.04, 1.3, P.plinthStoneCool, {
+  // Stone corner pilasters, cornice, parapet band, and stone coping
+  addCornerPilasters(group, bodyW / 2 - 0.01, bodyD / 2 - 0.01, bodyZ, PLINTH_HEIGHT, bodyH, 0.14, P.civicStone);
+  addBox(group, bodyW + 0.14, 0.14, bodyD + 0.14, 0, PLINTH_HEIGHT + bodyH + 0.05, bodyZ, P.civicStone, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+  addBox(group, bodyW + 0.04, 0.12, bodyD + 0.04, 0, PLINTH_HEIGHT + bodyH + 0.18, bodyZ, P.civicWallShade);
+  addBox(group, bodyW + 0.12, 0.09, bodyD + 0.12, 0, PLINTH_HEIGHT + bodyH + 0.28, bodyZ, P.civicStone, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+
+  // Front (+Z) classical entrance portico + multi-tier wide stone stairs to entrance anchor
+  addBox(group, 1.18, 0.16, 0.48, 0, PLINTH_HEIGHT + 0.08, 1.14, P.civicStone, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+  addBox(group, 0.94, 0.08, 0.22, 0, PLINTH_HEIGHT + 0.04, 1.39, P.plinthStoneCool, {
+    outline: true,
+    outlineCollector: outlines,
     castShadow: false,
   });
-  // Two front stone columns
-  addBox(group, 0.16, 1.12, 0.16, -0.4, PLINTH_HEIGHT + 0.7, 1.14, P.civicStone);
-  addBox(group, 0.16, 1.12, 0.16, 0.4, PLINTH_HEIGHT + 0.7, 1.14, P.civicStone);
+  // Two front stone columns + stepped bases & capitals
+  for (const cx of [-0.44, 0.44]) {
+    addBox(group, 0.18, 1.16, 0.18, cx, PLINTH_HEIGHT + 0.74, 1.24, P.civicStone, {
+      outline: true,
+      outlineCollector: outlines,
+    });
+    addBox(group, 0.24, 0.09, 0.24, cx, PLINTH_HEIGHT + 0.2, 1.24, P.civicStone, { castShadow: false });
+    addBox(group, 0.24, 0.09, 0.24, cx, PLINTH_HEIGHT + 1.28, 1.24, P.civicStone, { castShadow: false });
+  }
   // Portico entablature & stepped pediment
-  addBox(group, 1.18, 0.2, 0.56, 0, PLINTH_HEIGHT + 1.36, 1.02, P.civicStone);
-  addBox(group, 0.88, 0.14, 0.44, 0, PLINTH_HEIGHT + 1.53, 1.02, P.civicStone);
-
-  // Double civic wooden doors inside portico
-  addBox(group, 0.54, 0.94, 0.1, 0, PLINTH_HEIGHT + 0.56, 0.86, P.doorWoodDark, {
-    castShadow: false,
+  addBox(group, 1.28, 0.22, 0.56, 0, PLINTH_HEIGHT + 1.44, 1.12, P.civicStone, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+  addBox(group, 0.96, 0.16, 0.44, 0, PLINTH_HEIGHT + 1.63, 1.12, P.civicStone, {
+    outline: true,
+    outlineCollector: outlines,
   });
 
-  // Flanking wing windows (front & sides)
-  addFramedWindow(group, -0.84, PLINTH_HEIGHT + 0.76, 0.86, 0.36, 0.52, 'z', 1, P.civicStone);
-  addFramedWindow(group, 0.84, PLINTH_HEIGHT + 0.76, 0.86, 0.36, 0.52, 'z', 1, P.civicStone);
-  addFramedWindow(group, -1.2, PLINTH_HEIGHT + 0.76, -0.1, 0.42, 0.52, 'x', -1, P.civicStone);
-  addFramedWindow(group, 1.2, PLINTH_HEIGHT + 0.76, -0.1, 0.42, 0.52, 'x', 1, P.civicStone);
+  // Low clipped-hedge planters flanking the front portico (matching reference Building F)
+  for (const hx of [-0.98, 0.98]) {
+    addBox(group, 0.56, 0.28, 0.34, hx, PLINTH_HEIGHT + 0.14, 1.16, P.hedgeBase, {
+      outline: true,
+      outlineCollector: outlines,
+    });
+    addBox(group, 0.5, 0.12, 0.28, hx, PLINTH_HEIGHT + 0.32, 1.16, P.hedgeTop, { castShadow: false });
+  }
+
+  // Front double civic doors + flanking wing windows
+  addRecessedDoor(group, 0, PLINTH_HEIGHT + 0.16, bodyZ + bodyD / 2, 0.58, 0.96, 1, {
+    doorColor: P.doorWoodDark,
+    frameColor: P.civicStone,
+  });
+  addFramedWindow(group, -0.92, PLINTH_HEIGHT + 0.82, bodyZ + bodyD / 2, 0.38, 0.56, 'z', 1, {
+    sillColor: P.civicStone,
+    lintelColor: P.civicStone,
+  });
+  addFramedWindow(group, 0.92, PLINTH_HEIGHT + 0.82, bodyZ + bodyD / 2, 0.38, 0.56, 'z', 1, {
+    sillColor: P.civicStone,
+    lintelColor: P.civicStone,
+  });
+
+  // Back (-Z) symmetrical civic rear bay: stone pilasters, rear door & steps, flanking windows
+  addBox(group, 0.86, 0.1, 0.24, 0, PLINTH_HEIGHT + 0.05, bodyZ - bodyD / 2 - 0.12, P.civicStone, {
+    castShadow: false,
+  });
+  addRecessedDoor(group, 0, PLINTH_HEIGHT + 0.1, bodyZ - bodyD / 2, 0.54, 0.92, -1, {
+    doorColor: P.doorWoodDark,
+    frameColor: P.civicStone,
+  });
+  addFramedWindow(group, -0.92, PLINTH_HEIGHT + 0.82, bodyZ - bodyD / 2, 0.38, 0.56, 'z', -1, {
+    sillColor: P.civicStone,
+    lintelColor: P.civicStone,
+  });
+  addFramedWindow(group, 0.92, PLINTH_HEIGHT + 0.82, bodyZ - bodyD / 2, 0.38, 0.56, 'z', -1, {
+    sillColor: P.civicStone,
+    lintelColor: P.civicStone,
+  });
+
+  // Left (-X) & Right (+X) side wings: 2 tall civic windows per side
+  for (const sz of [-0.56, 0.34]) {
+    addFramedWindow(group, -bodyW / 2, PLINTH_HEIGHT + 0.82, sz, 0.4, 0.56, 'x', -1, {
+      sillColor: P.civicStone,
+      lintelColor: P.civicStone,
+    });
+    addFramedWindow(group, bodyW / 2, PLINTH_HEIGHT + 0.82, sz, 0.4, 0.56, 'x', 1, {
+      sillColor: P.civicStone,
+      lintelColor: P.civicStone,
+    });
+  }
 
   // Central clock tower rising above the civic roofline
-  const towerBaseY = PLINTH_HEIGHT + 1.72;
-  addBox(group, 1.04, 1.02, 1.04, 0, towerBaseY + 0.51, -0.02, P.civicWall);
-  addBox(group, 1.16, 0.14, 1.16, 0, towerBaseY + 1.06, -0.02, P.civicStone);
-  addBox(group, 0.82, 0.16, 0.82, 0, towerBaseY + 1.21, -0.02, P.civicWallShade);
-
-  // Procedural voxel clock face on the front (+Z) of the clock tower
-  const clockY = towerBaseY + 0.54;
-  const clockZ = 0.52;
-  addBox(group, 0.62, 0.62, 0.08, 0, clockY, clockZ, P.civicClockRim, { castShadow: false });
-  addBox(group, 0.5, 0.5, 0.08, 0, clockY, clockZ + 0.02, P.civicClockFace, { castShadow: false });
-  // Clock hands (12 o'clock minute hand + 3 o'clock hour hand)
-  addBox(group, 0.05, 0.2, 0.04, 0, clockY + 0.08, clockZ + 0.06, P.civicClockRim, {
-    castShadow: false,
+  const towerBaseY = PLINTH_HEIGHT + bodyH + 0.32;
+  const towerW = 1.14;
+  const towerH = 1.12;
+  const towerZ = -0.04;
+  addBox(group, towerW, towerH, towerW, 0, towerBaseY + towerH / 2, towerZ, P.civicWall, {
+    outline: true,
+    outlineCollector: outlines,
   });
-  addBox(group, 0.15, 0.05, 0.04, 0.06, clockY, clockZ + 0.06, P.civicClockRim, {
-    castShadow: false,
+  addCornerPilasters(group, towerW / 2 - 0.01, towerW / 2 - 0.01, towerZ, towerBaseY, towerH, 0.1, P.civicStone);
+  addBox(group, towerW + 0.16, 0.14, towerW + 0.16, 0, towerBaseY + towerH + 0.06, towerZ, P.civicStone, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+  addBox(group, 0.86, 0.16, 0.86, 0, towerBaseY + towerH + 0.21, towerZ, P.civicWallShade, {
+    outline: true,
+    outlineCollector: outlines,
+  });
+
+  // Clock faces on BOTH front (+Z) and back (-Z) of the clock tower
+  const clockY = towerBaseY + towerH * 0.52;
+  addClockFace(group, outlines, clockY, towerZ + towerW / 2 + 0.02, 1);
+  addClockFace(group, outlines, clockY, towerZ - towerW / 2 - 0.02, -1);
+
+  // Side belfry louver openings on left (-X) and right (+X) of clock tower
+  addFramedWindow(group, -towerW / 2, clockY, towerZ, 0.34, 0.44, 'x', -1, {
+    sillColor: P.civicStone,
+    frameColor: P.civicStone,
+  });
+  addFramedWindow(group, towerW / 2, clockY, towerZ, 0.34, 0.44, 'x', 1, {
+    sillColor: P.civicStone,
+    frameColor: P.civicStone,
   });
 
   // Neutral architectural rooftop finial / mast (not teal, so never confused with Completed state)
-  addBox(group, 0.08, 0.34, 0.08, 0, towerBaseY + 1.46, -0.02, P.civicFinial);
-  addBox(group, 0.16, 0.1, 0.16, 0, towerBaseY + 1.32, -0.02, P.civicStone);
+  addBox(group, 0.2, 0.1, 0.2, 0, towerBaseY + towerH + 0.34, towerZ, P.civicStone);
+  addBox(group, 0.08, 0.32, 0.08, 0, towerBaseY + towerH + 0.52, towerZ, P.civicFinial);
 
-  return finalizeBuilding(group, towerBaseY + 1.65);
+  return finalizeBuilding(group, towerBaseY + towerH + 0.7, outlines);
 }

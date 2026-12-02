@@ -24,12 +24,12 @@ export function createStarterGraph(): GraphData {
   let graph = createEmptyGraph({ directed: false, weighted: false, neighborOrder: 'creation' });
 
   const starterNodes: readonly { position: Point2D; style: (typeof STARTER_BUILDING_STYLE_IDS)[number] }[] = [
-    { position: { x: -7, y: -4 }, style: 'cottage_terracotta' }, // A
-    { position: { x: 0, y: -4.2 }, style: 'timber_house' }, // B
-    { position: { x: -7.2, y: 3.6 }, style: 'stepped_townhouse' }, // C
-    { position: { x: 0, y: 3.8 }, style: 'bakery_shop' }, // D
-    { position: { x: 7.2, y: -4 }, style: 'brick_apartment' }, // E
-    { position: { x: 7.2, y: 3.6 }, style: 'clock_hall' }, // F
+    { position: { x: -10.5, y: -6.5 }, style: 'cottage_terracotta' }, // A
+    { position: { x: 0, y: -7.0 }, style: 'timber_house' }, // B
+    { position: { x: -10.8, y: 5.5 }, style: 'stepped_townhouse' }, // C
+    { position: { x: 0, y: 6.0 }, style: 'bakery_shop' }, // D
+    { position: { x: 10.8, y: -6.5 }, style: 'brick_apartment' }, // E
+    { position: { x: 10.8, y: 5.5 }, style: 'clock_hall' }, // F
   ];
 
   const ids: string[] = [];

@@ -1,13 +1,7 @@
 import { useMemo, useState } from 'react';
 import { deriveAdjacencyList, deriveAdjacencyMatrix } from '../core/graph/index.ts';
+import { findNextAvailablePlacementSlot } from '../core/routing/index.ts';
 import { useGraphStore } from '../state/useGraphStore.ts';
-
-const DEMO_SLOTS = [
-  { x: -3.6, y: -0.2 },
-  { x: 3.6, y: -0.2 },
-  { x: -3.6, y: -4.2 },
-  { x: 3.6, y: 3.8 },
-];
 
 export function SliceInspector() {
   const graph = useGraphStore((s) => s.graph);
@@ -39,9 +33,10 @@ export function SliceInspector() {
   const adjacencyList = useMemo(() => deriveAdjacencyList(graph), [graph]);
 
   const handleAddBuilding = () => {
-    const slotIndex = Math.max(0, graph.vertices.length - 6) % DEMO_SLOTS.length;
-    const slot = DEMO_SLOTS[slotIndex] ?? { x: 0, y: 0 };
-    addBuilding(slot);
+    const slot = findNextAvailablePlacementSlot(graph.vertices);
+    if (slot) {
+      addBuilding(slot);
+    }
   };
 
   const handleConnectLastTwo = () => {

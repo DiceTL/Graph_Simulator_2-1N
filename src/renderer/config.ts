@@ -1,3 +1,5 @@
+import { DEFAULT_BUILDABLE_AREA } from '../core/routing/index.ts';
+
 /**
  * Centralized warm miniature-town palette, terrain geometry, and lighting tokens
  * aligned with `docs/design-system.md` and ADR-007.
@@ -28,6 +30,7 @@ export const RENDERER_PALETTE = {
   terracottaMid: 0xb95734,
   terracottaDark: 0xa6492a,
   terracottaDeep: 0x943f23,
+  cottageDoorTeal: 0x3b7a75,
   chimneyStone: 0x9c8f81,
   chimneyCap: 0x73695f,
 
@@ -93,14 +96,14 @@ export interface TerrainDimensions {
 }
 
 /**
- * Diorama platform dimensions:
- * - Central buildable plot: 22 x 16 (x in [-11, 11], z in [-8, 8])
- * - Perimeter grass strip: 2.4 units wide on every side (outer 26.8 x 20.8)
- * - Wood diorama rim: 0.5 units wider per side (outer 27.8 x 21.8)
+ * Diorama platform dimensions (derived from core `DEFAULT_BUILDABLE_AREA` for spatial consistency):
+ * - Central buildable plot: 34 x 24 (x in [-17, 17], z in [-12, 12], area = 816 sq units)
+ * - Perimeter grass strip: 1.9 units wide on every side (outer 37.8 x 27.8)
+ * - Wood diorama rim: 0.45 units wider per side (outer 38.7 x 28.7)
  */
 export const DEFAULT_TERRAIN_DIMENSIONS: TerrainDimensions = {
-  buildableWidth: 22,
-  buildableDepth: 16,
-  borderWidth: 2.4,
-  rimThickness: 0.5,
+  buildableWidth: DEFAULT_BUILDABLE_AREA.width,
+  buildableDepth: DEFAULT_BUILDABLE_AREA.depth,
+  borderWidth: 1.9,
+  rimThickness: 0.45,
 } as const;

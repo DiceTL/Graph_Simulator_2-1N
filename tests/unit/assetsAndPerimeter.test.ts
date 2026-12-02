@@ -4,12 +4,19 @@ import {
   pickNextBuildingStyleId,
   STARTER_BUILDING_STYLE_IDS,
 } from '../../src/core/graph/index.ts';
-import { BUILDING_HALF_FOOTPRINT } from '../../src/core/routing/index.ts';
+import {
+  BUILDING_HALF_FOOTPRINT,
+  computePlacementCapacity,
+  DEFAULT_BUILDABLE_AREA,
+  findNextAvailablePlacementSlot,
+  isPositionWithinBuildableArea,
+} from '../../src/core/routing/index.ts';
 import {
   createDefaultAssetRegistry,
   SHARED_BUILDING_FOOTPRINT,
   SHARED_ENTRANCE_ANCHOR,
 } from '../../src/renderer/buildings.ts';
+import { SHARED_OUTLINE_MATERIAL } from '../../src/renderer/assets/voxelPrimitives.ts';
 import { DEFAULT_TERRAIN_DIMENSIONS } from '../../src/renderer/config.ts';
 import {
   createPerimeterFoliageGroup,
@@ -199,5 +206,60 @@ describe('T1.1 Perimeter Terrain, Voxel Foliage & Toggleable Grid', () => {
     const grid = createTerrainGrid(DEFAULT_TERRAIN_DIMENSIONS, 1);
     expect(grid).toBeInstanceOf(THREE.LineSegments);
     expect(grid.geometry.getAttribute('position').count).toBeGreaterThan(0);
+  });
+
+  it('batches selective thin black outlines per building and preserves footprint under 90-degree Y rotations', () => {
+    const registry = createDefaultAssetRegistry();
+
+    for (const styleId of STARTER_BUILDING_STYLE_IDS) {
+      const built = registry.buildBuilding(styleId);
+      let meshCount = 0;
+      const lineObjects: THREE.LineSegments[] = [];
+
+      built.group.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) meshCount += 1;
+        if (obj instanceof THREE.LineSegments) lineObjects.push(obj);
+      });
+
+      // Exactly 1 batched outline LineSegments per building using the shared black material
+      expect(lineObjects).toHaveLength(1);
+      const outlineObj = lineObjects[0]!;
+      expect(outlineObj.material).toBe(SHARED_OUTLINE_MATERIAL);
+      expect((outlineObj.material as THREE.LineBasicMaterial).color.getHex()).toBe(0x000000);
+
+      // Selective outlining: each outlined box contributes 24 vertices (12 edges * 2)
+      const outlinedBoxCount = outlineObj.geometry.getAttribute('position').count / 24;
+      expect(outlinedBoxCount).toBeGreaterThanOrEqual(4);
+      expect(outlinedBoxCount).toBeLessThan(meshCount);
+
+      // 360-degree rotation readiness: footprint bounds remain valid at 0°, 90°, 180°, 270°
+      for (const quarter of [0, 1, 2, 3]) {
+        built.group.rotation.y = (quarter * Math.PI) / 2;
+        built.group.updateMatrixWorld(true);
+        const rotBox = new THREE.Box3().setFromObject(built.group);
+        expect(rotBox.min.x).toBeGreaterThanOrEqual(-BUILDING_HALF_FOOTPRINT - 0.05);
+        expect(rotBox.max.x).toBeLessThanOrEqual(BUILDING_HALF_FOOTPRINT + 0.05);
+        expect(rotBox.min.z).toBeGreaterThanOrEqual(-BUILDING_HALF_FOOTPRINT - 0.05);
+        expect(rotBox.max.z).toBeLessThanOrEqual(BUILDING_HALF_FOOTPRINT + 0.05);
+      }
+    }
+  });
+
+  it('keeps logical buildable area, visual terrain, and usable placement capacity consistent and expanded', () => {
+    expect(DEFAULT_TERRAIN_DIMENSIONS.buildableWidth).toBe(DEFAULT_BUILDABLE_AREA.width);
+    expect(DEFAULT_TERRAIN_DIMENSIONS.buildableDepth).toBe(DEFAULT_BUILDABLE_AREA.depth);
+
+    const previousCapacity = computePlacementCapacity({ width: 22, depth: 16 }, 1.4, 2.0);
+    const currentCapacity = computePlacementCapacity();
+    expect(currentCapacity).toBeGreaterThan(previousCapacity * 2);
+
+    const starter = createStarterGraph();
+    for (const v of starter.vertices) {
+      expect(isPositionWithinBuildableArea(v.position)).toBe(true);
+    }
+
+    const nextSlot = findNextAvailablePlacementSlot(starter.vertices);
+    expect(nextSlot).not.toBeNull();
+    expect(isPositionWithinBuildableArea(nextSlot!)).toBe(true);
   });
 });
