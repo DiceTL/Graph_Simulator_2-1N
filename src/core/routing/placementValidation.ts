@@ -4,14 +4,20 @@ import {
   type GraphData,
   type Point2D,
 } from '../graph/index.ts';
-import { computeRoadNetwork, type GridCell, type RoutedRoad } from './roadRouter.ts';
 import {
-  checkBuildingPairClearance,
+  BOARD_CONFIG_SPECS,
+  computeIncrementalMovePreview,
+  computeOctilinearNetwork,
+  PRODUCTION_BOARD_PRESET,
+  segmentIntersectsExpandedAABB,
+  type OctilinearNetworkResult,
+  type OctilinearRoute,
+} from './octilinear/index.ts';
+import { type GridCell, type RoutedRoad } from './roadRouter.ts';
+import {
   createRotatedFootprintOBB,
-  DEFAULT_ROAD_CURB_CLEARANCE,
   getAreaIntersectingCells,
   getCenterInsideCells,
-  isFootprintWithinBuildableArea,
 } from './rotatedFootprint.ts';
 import {
   BUILDING_HALF_FOOTPRINT,
@@ -42,8 +48,10 @@ export interface PlacementPreviewState {
   readonly snappedPosition: Point2D;
   readonly orientation: BuildingOrientation;
   readonly validation: PlacementValidationResult;
-  /** Lightweight incident route preview populated only in 'move' mode on snapped cell/orientation change. */
+  /** Lightweight incident route preview populated only in 'move' mode on snapped cell changes. */
   readonly previewRoutes: readonly RoutedRoad[];
+  /** Elevation-aware octilinear incident route previews in Move mode. */
+  readonly previewOctilinearRoutes?: readonly OctilinearRoute[];
 }
 
 export interface ValidatePlacementOptions {
@@ -51,6 +59,8 @@ export interface ValidatePlacementOptions {
   readonly ignoreVertexId?: string | null;
   readonly buildableArea?: BuildableAreaDimensions;
   readonly minBuildingClearance?: number;
+  /** Optional precomputed non-incident octilinear network to avoid redundant routing on pointer move. */
+  readonly precomputedNetwork?: OctilinearNetworkResult | null;
 }
 
 /** Snap an arbitrary 2D ground coordinate to the 1.0-unit integer placement grid. */
@@ -74,10 +84,12 @@ export function stepDiscreteOrientation(
 }
 
 /**
- * Pure OBB/SAT building placement validator enforcing:
- * 1. Buildable plot bounds
- * 2. Exact rotated-footprint building collision & minimum clearance
- * 3. Non-incident road and forecourt cell conflicts
+ * Rotation-invariant B3 building placement validator enforcing:
+ * 1. Buildable plot bounds (`34×24`, `B3` lot half-extent `1.9u`)
+ * 2. Building-to-building overlap (`< 2.6u`) & lot clearance (`< 3.8u`)
+ * 3. Non-incident octilinear route and perimeter clearance
+ *
+ * Keeps `centerInsideCells` and `intersectingCells` distinct from the `5×5` visual preview grid.
  */
 export function validateBuildingPlacement(
   graph: GraphData,
@@ -87,7 +99,9 @@ export function validateBuildingPlacement(
 ): PlacementValidationResult {
   const area = options?.buildableArea ?? DEFAULT_BUILDABLE_AREA;
   const ignoreVertexId = options?.ignoreVertexId ?? null;
-  const minClearance = options?.minBuildingClearance ?? DEFAULT_ROAD_CURB_CLEARANCE;
+  const b3Board = BOARD_CONFIG_SPECS[PRODUCTION_BOARD_PRESET];
+  const lotHalfExtent = b3Board.lotHalfExtent; // 1.9u
+  const buildingFootprint = b3Board.buildingFootprint; // 2.6u
 
   const candidateObb = createRotatedFootprintOBB(
     position,
@@ -98,7 +112,14 @@ export function validateBuildingPlacement(
   const centerInsideCells = getCenterInsideCells(candidateObb);
   const intersectingCells = getAreaIntersectingCells(candidateObb);
 
-  if (!isFootprintWithinBuildableArea(candidateObb, area)) {
+  const halfW = area.width / 2;
+  const halfD = area.depth / 2;
+  if (
+    position.x - lotHalfExtent < -halfW - 1e-6 ||
+    position.x + lotHalfExtent > halfW + 1e-6 ||
+    position.y - lotHalfExtent < -halfD - 1e-6 ||
+    position.y + lotHalfExtent > halfD + 1e-6
+  ) {
     return {
       valid: false,
       reasonCode: 'OUT_OF_BOUNDS',
@@ -108,16 +129,12 @@ export function validateBuildingPlacement(
     };
   }
 
+  const requiredLotSpan = lotHalfExtent * 2; // 3.8u
   for (const other of graph.vertices) {
     if (other.id === ignoreVertexId) continue;
-    const otherObb = createRotatedFootprintOBB(
-      other.position,
-      other.orientation,
-      BUILDING_HALF_FOOTPRINT,
-      BUILDING_HALF_FOOTPRINT,
-    );
-    const pair = checkBuildingPairClearance(candidateObb, otherObb, minClearance);
-    if (pair.footprintsOverlap) {
+    const dx = Math.abs(position.x - other.position.x);
+    const dy = Math.abs(position.y - other.position.y);
+    if (dx < buildingFootprint - 1e-6 && dy < buildingFootprint - 1e-6) {
       return {
         valid: false,
         reasonCode: 'BUILDING_OVERLAP',
@@ -126,7 +143,7 @@ export function validateBuildingPlacement(
         intersectingCells,
       };
     }
-    if (!pair.meetsClearance) {
+    if (dx < requiredLotSpan - 1e-6 && dy < requiredLotSpan - 1e-6) {
       return {
         valid: false,
         reasonCode: 'INSUFFICIENT_CLEARANCE',
@@ -137,7 +154,6 @@ export function validateBuildingPlacement(
     }
   }
 
-  // Check against non-incident roads and forecourts (when moving a building, its own incident roads will re-route).
   const checkGraph: GraphData = ignoreVertexId
     ? {
         ...graph,
@@ -149,39 +165,28 @@ export function validateBuildingPlacement(
     : graph;
 
   if (checkGraph.edges.length > 0) {
-    const network = computeRoadNetwork(checkGraph);
-    const forecourtKeys = new Set<string>();
-    for (const fc of network.forecourts) {
-      for (const cell of fc.cells) {
-        forecourtKeys.add(`${cell.gx},${cell.gz}`);
-      }
-    }
-    const roadKeys = new Set<string>();
+    const network = options?.precomputedNetwork ?? computeOctilinearNetwork(checkGraph);
     for (const route of network.routes) {
-      for (const cell of route.gridCells) {
-        roadKeys.add(`${cell.gx},${cell.gz}`);
-      }
-    }
-
-    for (const cell of intersectingCells) {
-      const key = `${cell.gx},${cell.gz}`;
-      if (forecourtKeys.has(key)) {
-        return {
-          valid: false,
-          reasonCode: 'FORECOURT_CONFLICT',
-          message: 'Conflicts with an existing building forecourt.',
-          centerInsideCells,
-          intersectingCells,
-        };
-      }
-      if (roadKeys.has(key)) {
-        return {
-          valid: false,
-          reasonCode: 'ROAD_OVERLAP',
-          message: 'Overlaps an existing road.',
-          centerInsideCells,
-          intersectingCells,
-        };
+      if (route.status === 'unresolved_capacity') continue;
+      const halfTrack = route.envelopeWidth / 2 + 0.04;
+      for (const seg of route.segments) {
+        if (
+          segmentIntersectsExpandedAABB(
+            seg.p0,
+            seg.p1,
+            position.x,
+            position.y,
+            lotHalfExtent + halfTrack,
+          )
+        ) {
+          return {
+            valid: false,
+            reasonCode: 'ROAD_OVERLAP',
+            message: 'Overlaps an existing road.',
+            centerInsideCells,
+            intersectingCells,
+          };
+        }
       }
     }
   }
@@ -195,29 +200,52 @@ export function validateBuildingPlacement(
   };
 }
 
+function toPreviewRoutedRoad(route: OctilinearRoute): RoutedRoad {
+  return {
+    edgeId: route.edgeId,
+    sourceId: route.sourceId,
+    targetId: route.targetId,
+    weight: route.weight,
+    directed: route.directed,
+    points: route.waypoints,
+    gridCells: [],
+    crossings: [],
+    laneOffset: route.laneOffset,
+    isFallback: route.status === 'unresolved_capacity',
+  };
+}
+
 /**
  * Compute lightweight preview routes for edges incident to `movingVertexId`
- * at a proposed `(position, orientation)`.
+ * at a proposed `(position, orientation)` using selective incremental invalidation.
  */
 export function computeMovePreviewRoutes(
   graph: GraphData,
   movingVertexId: string,
   position: Point2D,
-  orientation: BuildingOrientation,
+  _orientation: BuildingOrientation,
 ): readonly RoutedRoad[] {
+  return computeMovePreviewOctilinearRoutes(graph, movingVertexId, position).map(
+    toPreviewRoutedRoad,
+  );
+}
+
+/**
+ * Compute elevation-aware octilinear preview routes for edges incident to `movingVertexId`
+ * using selective incremental invalidation.
+ */
+export function computeMovePreviewOctilinearRoutes(
+  graph: GraphData,
+  movingVertexId: string,
+  position: Point2D,
+): readonly OctilinearRoute[] {
   const hasIncident = graph.edges.some(
     (e) => e.sourceId === movingVertexId || e.targetId === movingVertexId,
   );
   if (!hasIncident) return [];
 
-  const previewGraph: GraphData = {
-    ...graph,
-    vertices: graph.vertices.map((v) =>
-      v.id === movingVertexId ? { ...v, position, orientation } : v,
-    ),
-  };
-  const network = computeRoadNetwork(previewGraph);
-  return network.routes.filter(
+  const inc = computeIncrementalMovePreview(graph, movingVertexId, position);
+  return inc.routes.filter(
     (r) => r.sourceId === movingVertexId || r.targetId === movingVertexId,
   );
 }
