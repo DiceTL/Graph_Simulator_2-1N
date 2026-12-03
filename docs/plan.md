@@ -156,6 +156,28 @@ export interface PlacementPreviewState {
   /** Lightweight incident route preview populated only in 'move' mode on snapped cell/orientation change. */
   readonly previewRoutes: readonly RoutedRoad[];
 }
+
+// Accepted Production Octilinear Contracts (T1.3d / ADR-005 / ADR-007)
+// Derived-only contracts (zero persisted schema changes); replaces RoutedRoadNetwork/RoadRouter in T1.3d
+// while preserving T1.4a picking/highlighting semantics (resolveRoadPickFromHits, formatEdgeLabel, disposeRoadGroup).
+export type RouteStatus = 'nominal' | 'narrowed' | 'grade_separated' | 'unresolved_capacity';
+
+export interface OctilinearRouteContract {
+  readonly edgeId: string;
+  readonly sourceId: string;
+  readonly targetId: string;
+  readonly status: RouteStatus;
+  readonly waypoints: readonly Point2D[];
+  readonly totalWidth: number;
+  readonly minSegmentClearance: number;
+}
+
+export interface CrossingZoneContract {
+  readonly id: string;
+  readonly center: Point2D;
+  readonly groundBundleKeys: readonly string[];    // max 3 at-grade bundles
+  readonly elevatedBundleKeys: readonly string[];  // Level 1 (0.66u) / Level 2 (1.44u) 3D-clear overpasses
+}
 ```
 
 ### 3.2 `AlgorithmEngine` Interface (C/WASM & Prototype Parity)
@@ -195,11 +217,11 @@ Every feature must be verified at the appropriate layer before marking tasks com
 
 | Verification Layer | Tool / Method | What It Proves |
 |---|---|---|
-| **Domain Unit Tests** | `npm test` (Vitest) | Simple-graph invariants (including unlimited degree & rotation), stable IDs & non-recycled labels, directed/undirected conversion, deterministic tie-breaking, holistic 4-port assignment & relationship-aware routing across shuffled edge orders, bounded forecourt sizing, non-incident crossing/overpass ownership (no `t_junction` bypass), OBB/SAT rotated-footprint validation, ambiguity-aware label formatting (`A – B \| 5`, `A → B \| 5`, no `↔`), shared-tile edge indexing, all 6 algorithm outputs, exact step-back snapshot equivalence, and `Your Graph as C` output. |
+| **Domain Unit Tests** | `npm test` (Vitest) | Simple-graph invariants (including unlimited degree & rotation), stable IDs & non-recycled labels, directed/undirected conversion, deterministic tie-breaking, holistic 4-port assignment & relationship-aware routing across shuffled edge orders, bounded forecourt sizing, non-incident crossing/overpass ownership (no `t_junction` bypass), OBB/SAT rotated-footprint validation, ambiguity-aware label formatting (`A – B \| 5`, `A → B \| 5`, no `↔`), shared-tile edge indexing, all 6 algorithm outputs, exact step-back snapshot equivalence, and `Your Graph as C` output. *(`T1.3d` Accepted: 1:1 octilinear route mapping, zero non-reciprocal merging, edge+vertex creation-order determinism, `B3` rotation-invariant perimeters, `<= 3` Crossing Zone cap, 2-tier 3D overpass clearance, `unresolved_capacity` diagnostics, `L2` zero-overlap/zero-intrusion placement, GPU disposal.)* |
 | **Schema Contract Tests** | `npm test` (Ajv vs. `schemas/`) | Serialized projects (including finalized `Vertex.orientation` and `alwaysShowFullEdgeLabels` at `T1.7`) and emitted execution event streams strictly validate against `schemas/project.schema.json` and `schemas/execution-event.schema.json`. |
-| **C/WASM Parity Tests** | `npm test` (Vitest) | Identical input graphs produce identical event streams from C/WASM and reference expectations. |
-| **Desktop E2E Tests** | `npm run test:e2e` (Playwright) | Empty-world onboarding, holographic place/move preview with live `Q`/`E` rotation & invalid-placement rejection, road selection & shared-tile disambiguation, Matrix/List bidirectional highlight, algorithm setup + editing lock + Play/Pause/Prev/Next + history click, shortcut suppression while typing, JSON save/reload roundtrip. |
-| **Visual & Performance Checklist** | Manual desktop inspection (integrated GPU target) | Camera angle spike (ADR-002), eight-orientation visual prototype gate on `timber_house` & `bakery_shop` (`T1.3a` / ADR-011), clean 4-side plinth thresholds & bounded forecourts, unambiguous overpasses & per-edge route ribbons, single consistent vertex label per building, width-aware non-overlapping road labels, exact state-legend color/shape parity, ~85–90% open viewport, smooth pan/zoom, and Phase 4 stage-grouped construction + `Reduced Effects` mode. |
+| **C/WASM Parity Tests** | `npm test` (Vitest — *planned `T3.4`*) | Identical input graphs produce identical event streams from C/WASM and reference expectations. *(Note: `npm run build:wasm` is not yet configured in `package.json`.)* |
+| **Desktop E2E Tests** | Playwright (*planned `T4.2` — not yet configured in `package.json`*) | Empty-world onboarding, natural-material place/move preview with live `Q`/`E` rotation & invalid-placement rejection, road selection & shared-tile disambiguation, Matrix/List bidirectional highlight, algorithm setup + editing lock + Play/Pause/Prev/Next + history click, shortcut suppression while typing, JSON save/reload roundtrip. *(Current configured scripts in `package.json`: `dev`, `build`, `typecheck`, `lint`, `test`, `test:watch`.)* |
+| **Visual & Performance Checklist** | Manual desktop inspection (Chrome Stable, integrated GPU target) | Camera angle spike (ADR-002), eight-orientation visual prototype gate on `timber_house` & `bakery_shop` (`T1.3a` / ADR-011), `T1.3d` `W3/B3/L2` inspection + movement-preview profiling and interaction-latency benchmark across `k6`, `k33`, `star_k1_9`, `star_k1_12`, `congested_fallback`, `town12` (addressing `T1.3c` `237.2–241.2 ms` dense-fixture synchronous routing times), single consistent vertex label per building, `L2` non-overlapping road labels, exact state-legend color/shape parity, ~85–90% open viewport, smooth pan/zoom, and Phase 4 stage-grouped construction + `Reduced Effects` mode. |
 
 ---
 
@@ -208,7 +230,7 @@ Every feature must be verified at the appropriate layer before marking tasks com
 Aligned directly with the product priorities (details and checkable items live in [tasks.md](./tasks.md)):
 
 - **Slice 0 — Thin Vertical Slice (Scaffolding & Proof of Architecture):** Vite/TS/React/Three.js setup, pure graph model, minimal flat diorama with 2 varied voxel buildings + 1 auto-routed road + live Matrix/List output + Vitest harness, plus GitHub Actions CI and Vercel static deployment config (`T0.3`).
-- **Phase 1 — World & Graph Foundations:** Fixed-camera pan/zoom spike (ADR-002), 6 curated voxel buildings (`T1.1`), initial orthogonal road routing (`T1.3`), eight-orientation visual prototype gate (`T1.3a` / ADR-011), multi-port intelligent routing + bounded shared-node forecourts + relationship-aware sharing + non-incident crossing/overpass correctness (`T1.3b` / ADR-005), persistent edge identity + 3-layer road renderer + shared-tile selection + ambiguity-aware canonical road labels (`T1.4a` / ADR-012), full Desktop HUD + holographic placement/movement previews with live `Q`/`E` rotation + contextual menus + Undo/Redo (`T1.4b`), safe Directed/Undirected conversion + Weighted `1`–`99` + `Always Show Full Edge Labels` setting (`T1.5`), Right Inspector Rail with bidirectional Matrix/List route highlighting (`T1.6`), and `project.schema.json` review/freeze (`T1.7`).
+- **Phase 1 — World & Graph Foundations:** Fixed-camera pan/zoom spike (ADR-002), 6 curated voxel buildings (`T1.1`), initial orthogonal road routing (`T1.3`), eight-orientation visual prototype gate (`T1.3a` / ADR-011), multi-port intelligent routing (`T1.3b`), isolated octilinear experimental prototype (`T1.3c`, visually accepted at `W3/B3/L2`), persistent edge identity + 3-layer road renderer (`T1.4a` / ADR-012), full Desktop HUD + natural-material placement/movement previews with live `Q`/`E` rotation + contextual menus + Undo/Redo (`T1.4b`), Approved Change Control → Production Octilinear Routing Migration (`T1.3d`), safe Directed/Undirected conversion + Weighted `1`–`99` + `Always Show Full Edge Labels` setting (`T1.5`), Right Inspector Rail with bidirectional Matrix/List route highlighting (`T1.6`), and `project.schema.json` review/freeze (`T1.7`).
 - **Phase 2 — First Algorithm Simulations (BFS & DFS):** Execution event & deterministic step-snapshot engine, BFS + Iterative DFS + Recursive DFS (with C line sync & `Your Graph as C`), bottom Simulation Controller + collapsible corrected State Legend, Editing Lock, NPC walking + distinct repositioning, state rings/beacons + algorithm road pulses reusing `road_highlights`, and Runtime State + clickable Execution History.
 - **Phase 3 — Weighted Algorithms & C/WASM Parity:** Dijkstra (with contextual distance badges & `∞`), Prim (cut candidates & component warning), Kruskal (sorted edges, cycle rejection with `×`, connected components/forest, edge-focused visual treatment reusing `road_highlights`), C11-to-WASM compilation & parity verification.
 - **Phase 4 — Visual/Interaction Polish & Persistence:** Overpass/crossing refinement, camera & speed calibration, tooltips/contextual menus/shortcuts, progressive onboarding, JSON Save/Load/Export/Import (preserving orientation), World utilities (Random Graph, Auto Arrange, Grid, Clear), keyed scene reconciliation + deferred stage-grouped layer-by-layer building construction animation (+ optional road formation), and Reduced Effects performance mode.
