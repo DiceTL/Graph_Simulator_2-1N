@@ -185,6 +185,138 @@ function buildGraphFromSpec(
 }
 
 function buildFixtureGraph(fixture: string | null): GraphData {
+  if (fixture === 'cross2') {
+    return buildGraphFromSpec(
+      [
+        { pos: { x: -10, y: 0 }, style: 'cottage_terracotta' },
+        { pos: { x: 10, y: 0 }, style: 'timber_house' },
+        { pos: { x: 0, y: -8 }, style: 'stepped_townhouse' },
+        { pos: { x: 0, y: 8 }, style: 'bakery_shop' },
+      ],
+      [
+        { from: 0, to: 1, weight: 4 },
+        { from: 2, to: 3, weight: 7 },
+      ],
+    );
+  }
+
+  if (fixture === 'cross3') {
+    return buildGraphFromSpec(
+      [
+        { pos: { x: -10, y: 0 }, style: 'cottage_terracotta' },
+        { pos: { x: 10, y: 0 }, style: 'timber_house' },
+        { pos: { x: 0, y: -8 }, style: 'stepped_townhouse' },
+        { pos: { x: 0, y: 8 }, style: 'bakery_shop' },
+        { pos: { x: -8, y: -8 }, style: 'brick_apartment' },
+        { pos: { x: 8, y: 8 }, style: 'clock_hall' },
+      ],
+      [
+        { from: 0, to: 1, weight: 4 },
+        { from: 2, to: 3, weight: 7 },
+        { from: 4, to: 5, weight: 5 },
+      ],
+    );
+  }
+
+  if (fixture === 'cross4') {
+    return buildGraphFromSpec(
+      [
+        { pos: { x: -11, y: 0 }, style: 'cottage_terracotta' },
+        { pos: { x: 11, y: 0 }, style: 'timber_house' },
+        { pos: { x: 0, y: -9 }, style: 'stepped_townhouse' },
+        { pos: { x: 0, y: 9 }, style: 'bakery_shop' },
+        { pos: { x: -9, y: -9 }, style: 'brick_apartment' },
+        { pos: { x: 9, y: 9 }, style: 'clock_hall' },
+        { pos: { x: 9, y: -9 }, style: 'cottage_terracotta' },
+        { pos: { x: -9, y: 9 }, style: 'timber_house' },
+      ],
+      [
+        { from: 0, to: 1, weight: 4 },
+        { from: 2, to: 3, weight: 7 },
+        { from: 4, to: 5, weight: 5 },
+        { from: 6, to: 7, weight: 3 },
+      ],
+    );
+  }
+
+  if (fixture === 'cross5') {
+    return buildGraphFromSpec(
+      [
+        { pos: { x: -13, y: 0 }, style: 'cottage_terracotta' },
+        { pos: { x: 13, y: 0 }, style: 'timber_house' },
+        { pos: { x: 0, y: -9 }, style: 'stepped_townhouse' },
+        { pos: { x: 0, y: 9 }, style: 'bakery_shop' },
+        { pos: { x: -8, y: -8 }, style: 'brick_apartment' },
+        { pos: { x: 8, y: 8 }, style: 'clock_hall' },
+        { pos: { x: 8, y: -8 }, style: 'cottage_terracotta' },
+        { pos: { x: -8, y: 8 }, style: 'timber_house' },
+        { pos: { x: -14, y: -5 }, style: 'bakery_shop' },
+        { pos: { x: 14, y: 5 }, style: 'brick_apartment' },
+      ],
+      [
+        { from: 0, to: 1, weight: 4 },
+        { from: 2, to: 3, weight: 7 },
+        { from: 4, to: 5, weight: 5 },
+        { from: 6, to: 7, weight: 3 },
+        { from: 8, to: 9, weight: 9 },
+      ],
+    );
+  }
+
+  if (fixture === 'near_miss') {
+    return buildGraphFromSpec(
+      [
+        { pos: { x: -12, y: -3 }, style: 'cottage_terracotta' },
+        { pos: { x: 12, y: -3 }, style: 'timber_house' },
+        { pos: { x: -12, y: 3 }, style: 'stepped_townhouse' },
+        { pos: { x: 12, y: 3 }, style: 'bakery_shop' },
+        { pos: { x: 0, y: -4 }, style: 'brick_apartment' },
+        { pos: { x: 0, y: 4 }, style: 'clock_hall' },
+      ],
+      [
+        { from: 0, to: 1, weight: 4 },
+        { from: 2, to: 3, weight: 6 },
+      ],
+    );
+  }
+
+  if (fixture === 'nearby_two') {
+    return buildGraphFromSpec(
+      [
+        { pos: { x: -13, y: 0 }, style: 'cottage_terracotta' },
+        { pos: { x: 13, y: 0 }, style: 'timber_house' },
+        { pos: { x: -3, y: -8 }, style: 'stepped_townhouse' },
+        { pos: { x: -3, y: 8 }, style: 'bakery_shop' },
+        { pos: { x: 3, y: -8 }, style: 'brick_apartment' },
+        { pos: { x: 3, y: 8 }, style: 'clock_hall' },
+      ],
+      [
+        { from: 0, to: 1, weight: 4 },
+        { from: 2, to: 3, weight: 5 },
+        { from: 4, to: 5, weight: 8 },
+      ],
+    );
+  }
+
+  if (fixture === 'planar_k4') {
+    return buildGraphFromSpec(
+      [
+        { pos: { x: 0, y: -8 }, style: 'cottage_terracotta' },
+        { pos: { x: -10, y: 7 }, style: 'timber_house' },
+        { pos: { x: 10, y: 7 }, style: 'stepped_townhouse' },
+        { pos: { x: 0, y: 1 }, style: 'bakery_shop' },
+      ],
+      [
+        { from: 0, to: 1, weight: 3 },
+        { from: 1, to: 2, weight: 5 },
+        { from: 2, to: 0, weight: 4 },
+        { from: 3, to: 0, weight: 2 },
+        { from: 3, to: 1, weight: 6 },
+        { from: 3, to: 2, weight: 7 },
+      ],
+    );
+  }
+
   if (fixture === 'k4' || fixture === 'k4_square') {
     return buildGraphFromSpec(
       [
