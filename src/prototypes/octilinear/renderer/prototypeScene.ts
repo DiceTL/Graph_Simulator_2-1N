@@ -13,6 +13,14 @@ import {
 } from '../../../renderer/roads.ts';
 import {
   dist2D,
+  getOverpassDeckCenterY,
+  getOverpassSegmentYRangeAt,
+  OVERPASS_CAP_HEIGHT,
+  OVERPASS_DECK_BASE_Y,
+  OVERPASS_DECK_THICK,
+  OVERPASS_FASCIA_EXTRA_HALF_WIDTH,
+  OVERPASS_HORIZONTAL_CLEARANCE,
+  OVERPASS_PARAPET_HEIGHT,
   pointToSegmentDistance,
   zoneHasAtGradeGroundCrossing,
   type CrossingZone,
@@ -39,12 +47,13 @@ import {
 export const EXP_Y_LOT_PAD = 0.03;
 export const EXP_Y_CROSSING_PAD = 0.048;
 export const EXP_Y_ASPHALT = 0.056;
+export const EXP_Y_OVERPASS_SHADOW = EXP_Y_ASPHALT + 0.0015;
 export const EXP_Y_HIGHLIGHT_GROUND = 0.059;
 export const EXP_Y_MARKING = 0.064;
 export const EXP_Y_ARROW = 0.07;
 export const EXP_Y_CURB = 0.086;
-export const EXP_Y_OVERPASS_DECK = 0.66;
-export const EXP_OVERPASS_THICK = 0.14;
+export const EXP_Y_OVERPASS_DECK = OVERPASS_DECK_BASE_Y;
+export const EXP_OVERPASS_THICK = OVERPASS_DECK_THICK;
 export const EXP_Y_HIGHLIGHT_OVERPASS = EXP_Y_OVERPASS_DECK + EXP_OVERPASS_THICK / 2 + 0.004;
 export const EXP_Y_OVERPASS_MARKING = EXP_Y_OVERPASS_DECK + EXP_OVERPASS_THICK / 2 + 0.008;
 
@@ -67,6 +76,7 @@ interface ExpMaterials {
   readonly overpassParapet: THREE.MeshStandardMaterial;
   readonly overpassCap: THREE.MeshStandardMaterial;
   readonly overpassShadow: THREE.MeshBasicMaterial;
+  readonly overpassShadowUpper: THREE.MeshBasicMaterial;
   readonly pier: THREE.MeshStandardMaterial;
   readonly pierBase: THREE.MeshStandardMaterial;
   readonly arrowFill: THREE.MeshBasicMaterial;
@@ -136,9 +146,17 @@ function makeExpMaterials(): ExpMaterials {
       metalness: 0.03,
     }),
     overpassShadow: new THREE.MeshBasicMaterial({
-      color: 0x1e293b,
+      color: 0x263142,
       transparent: true,
-      opacity: 0.24,
+      opacity: 0.15,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    }),
+    overpassShadowUpper: new THREE.MeshBasicMaterial({
+      color: 0x263142,
+      transparent: true,
+      opacity: 0.08,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -1,
@@ -430,15 +448,103 @@ function computeCurbIntervalsOutsideZones(
   return out;
 }
 
-function isPierClearOfGroundRoads(
+export interface ShadowRect {
+  readonly cx: number;
+  readonly cz: number;
+  readonly ux: number;
+  readonly uz: number;
+  readonly halfW: number;
+  readonly halfLen: number;
+}
+
+/**
+ * Clip a shadow band `[0, len]` along `(p0 -> p1)` against already-emitted shadow rectangles
+ * so stacked multi-overpass crossings never accumulate near-black overlapping shadow pools.
+ */
+export function computeNonOverlappingShadowIntervals(
+  p0: Point2D,
+  p1: Point2D,
+  existingRects: readonly ShadowRect[],
+): Array<[number, number]> {
+  const dx = p1.x - p0.x;
+  const dz = p1.y - p0.y;
+  const len = Math.hypot(dx, dz);
+  if (len <= 0.05) return [];
+  if (existingRects.length === 0) return [[0, len]];
+
+  const ux = dx / len;
+  const uz = dz / len;
+  const steps = Math.max(8, Math.ceil(len / 0.05));
+  const stepLen = len / steps;
+
+  const isCovered = (x: number, z: number): boolean => {
+    for (const r of existingRects) {
+      const rx = x - r.cx;
+      const rz = z - r.cz;
+      const along = rx * r.ux + rz * r.uz;
+      const across = -rx * r.uz + rz * r.ux;
+      if (Math.abs(along) <= r.halfLen + 0.02 && Math.abs(across) <= r.halfW + 0.02) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const out: Array<[number, number]> = [];
+  let start: number | null = null;
+  for (let i = 0; i < steps; i++) {
+    const dMid = (i + 0.5) * stepLen;
+    const x = p0.x + ux * dMid;
+    const z = p0.y + uz * dMid;
+    const covered = isCovered(x, z);
+    if (!covered && start === null) {
+      start = i * stepLen;
+    } else if (covered && start !== null) {
+      const end = i * stepLen;
+      if (end - start > 0.05) out.push([start, end]);
+      start = null;
+    }
+  }
+  if (start !== null && len - start > 0.05) {
+    out.push([start, len]);
+  }
+  return out;
+}
+
+function isPierClearOfRoadsAndStructures(
   px: number,
   pz: number,
+  pierDeckBotY: number,
+  pierFootingHalfW: number,
+  ownBundleKey: string,
   groundSegments: readonly OctilinearSegment[],
+  allOverpassSegments: ReadonlyArray<{
+    readonly bundleKey: string;
+    readonly seg: OctilinearSegment;
+    readonly width: number;
+  }>,
+  placedPiers: readonly Point2D[],
 ): boolean {
   const pt = { x: px, y: pz };
   for (const seg of groundSegments) {
     if (pointToSegmentDistance(pt, seg.p0, seg.p1) < 0.55) {
       return false;
+    }
+  }
+  for (const prev of placedPiers) {
+    if (dist2D(pt, prev) < 0.55) {
+      return false;
+    }
+  }
+  for (const ov of allOverpassSegments) {
+    if (ov.bundleKey === ownBundleKey) continue;
+    const reqDist =
+      ov.width / 2 + OVERPASS_FASCIA_EXTRA_HALF_WIDTH + pierFootingHalfW + OVERPASS_HORIZONTAL_CLEARANCE;
+    if (pointToSegmentDistance(pt, ov.seg.p0, ov.seg.p1) < reqDist) {
+      const yRange = getOverpassSegmentYRangeAt(ov.seg, 0.5);
+      if (yRange.yBot <= pierDeckBotY + 0.1 && yRange.yTop >= 0) {
+        return false;
+      }
     }
   }
   return true;
@@ -450,6 +556,13 @@ function renderOctilinearSegmentGeometry(
   seg: OctilinearSegment,
   zones: readonly CrossingZone[],
   groundSegments: readonly OctilinearSegment[],
+  allOverpassSegments: ReadonlyArray<{
+    readonly bundleKey: string;
+    readonly seg: OctilinearSegment;
+    readonly width: number;
+  }>,
+  overpassDeckSegments: ReadonlyArray<{ readonly p0: Point2D; readonly p1: Point2D; readonly width: number }>,
+  placedPiers: Point2D[],
   mats: ExpMaterials,
   isPrimaryBundleRenderer: boolean,
 ): void {
@@ -491,10 +604,13 @@ function renderOctilinearSegmentGeometry(
   const curbOff = asphaltW / 2 + curbW / 2;
 
   if (seg.elevation === 'overpass') {
-    const deckBotY = EXP_Y_OVERPASS_DECK - EXP_OVERPASS_THICK / 2;
-    const deckTopY = EXP_Y_OVERPASS_DECK + EXP_OVERPASS_THICK / 2;
-    const parapetH = 0.13;
-    const capH = 0.025;
+    const level = seg.elevationLevel ?? 1;
+    const deckCenterY = getOverpassDeckCenterY(level);
+    const deckBotY = deckCenterY - OVERPASS_DECK_THICK / 2;
+    const deckTopY = deckCenterY + OVERPASS_DECK_THICK / 2;
+    const overpassMarkingY = deckTopY + 0.008;
+    const parapetH = OVERPASS_PARAPET_HEIGHT;
+    const capH = OVERPASS_CAP_HEIGHT;
     const parapetW = curbW + 0.022;
     const capW = curbW + 0.03;
     const railTopY = deckTopY + parapetH;
@@ -569,10 +685,10 @@ function renderOctilinearSegmentGeometry(
       const fascia = addOrientedBox(
         pavementGroup,
         route.envelopeWidth + 0.05,
-        EXP_OVERPASS_THICK - 0.03,
+        OVERPASS_DECK_THICK - 0.03,
         len,
         mx,
-        EXP_Y_OVERPASS_DECK - 0.01,
+        deckCenterY - 0.01,
         mz,
         angle,
         mats.overpassFascia,
@@ -595,7 +711,8 @@ function renderOctilinearSegmentGeometry(
           selectableKind: 'overpass_deck',
           edgeIds: [route.edgeId],
           elevationLayer: 'overpass',
-        } satisfies SelectableRoadUserData,
+          elevationLevel: level,
+        } as SelectableRoadUserData & Record<string, unknown>,
       );
       deck.castShadow = true;
 
@@ -630,22 +747,6 @@ function renderOctilinearSegmentGeometry(
         cap.castShadow = true;
       }
 
-      // Grounded under-bridge shadow band darkening lower roads beneath the deck in both ortho & perspective
-      const shadowBand = addOrientedBox(
-        pavementGroup,
-        route.envelopeWidth + 0.16,
-        0.004,
-        len,
-        mx,
-        EXP_Y_MARKING + 0.002,
-        mz,
-        angle,
-        mats.overpassShadow,
-      );
-      shadowBand.castShadow = false;
-      shadowBand.receiveShadow = false;
-      shadowBand.raycast = () => {};
-
       // Continuous bridge centerline (or yellow reciprocal divider)
       const dashW = Math.min(0.055, asphaltW * 0.16);
       const markMat = route.isReciprocal ? mats.dividerYellow : mats.marking;
@@ -655,19 +756,34 @@ function renderOctilinearSegmentGeometry(
         0.005,
         Math.max(0.2, len - 0.08),
         mx,
-        EXP_Y_OVERPASS_MARKING,
+        overpassMarkingY,
         mz,
         angle,
         markMat,
       );
 
-      // Clearance-checked stone piers & abutments (never placed on top of a lower ground road)
+      // Clearance-checked stone piers & abutments (never placed on top of a lower ground road or lower deck)
       if (len > 0.55) {
         const tCandidates = len > 2.4 ? [0.08, 0.5, 0.92] : [0.08, 0.92];
+        const footingHalfW = Math.max(asphaltW * 0.45, 0.12);
         for (const tPier of tCandidates) {
           const px = seg.p0.x + dx * tPier;
           const pz = seg.p0.y + dz * tPier;
-          if (!isPierClearOfGroundRoads(px, pz, groundSegments)) continue;
+          if (
+            !isPierClearOfRoadsAndStructures(
+              px,
+              pz,
+              deckBotY,
+              footingHalfW,
+              route.bundleKey,
+              groundSegments,
+              allOverpassSegments,
+              placedPiers,
+            )
+          ) {
+            continue;
+          }
+          placedPiers.push({ x: px, y: pz });
 
           const pier = addOrientedBox(
             pavementGroup,
@@ -775,16 +891,20 @@ function renderOctilinearSegmentGeometry(
       const inZone = zones.some(
         (z) => zoneHasAtGradeGroundCrossing(z) && dist2D({ x: sx, y: sz }, z.center) <= z.radius + 0.15,
       );
+      const underOverpass = overpassDeckSegments.some(
+        (ov) => pointToSegmentDistance({ x: sx, y: sz }, ov.p0, ov.p1) <= ov.width / 2 + 0.35,
+      );
+      const highlightDash = inZone || underOverpass;
       addOrientedBox(
         pavementGroup,
         dashW,
         0.005,
-        inZone ? Math.min(len, dashPeriod * 0.85) : dashLen,
+        highlightDash ? Math.min(len, dashPeriod * 0.85) : dashLen,
         sx,
         EXP_Y_MARKING,
         sz,
         angle,
-        inZone ? mats.crossingStripe : mats.marking,
+        highlightDash ? mats.crossingStripe : mats.marking,
       );
     }
   }
@@ -804,8 +924,9 @@ function renderBendJoints(
     // Find elevation at this interior corner
     const segBefore = route.segments.find((s) => dist2D(s.p1, pt) < 0.05);
     if (segBefore?.elevation === 'overpass') {
-      const deckBotY = EXP_Y_OVERPASS_DECK - EXP_OVERPASS_THICK / 2;
-      const deckTopY = EXP_Y_OVERPASS_DECK + EXP_OVERPASS_THICK / 2;
+      const deckCenterY = getOverpassDeckCenterY(segBefore.elevationLevel ?? 1);
+      const deckBotY = deckCenterY - OVERPASS_DECK_THICK / 2;
+      const deckTopY = deckCenterY + OVERPASS_DECK_THICK / 2;
 
       const soffitCap = new THREE.Mesh(
         new THREE.CylinderGeometry(rOuter + 0.01, rOuter + 0.01, 0.028, 8),
@@ -816,18 +937,18 @@ function renderBendJoints(
       pavementGroup.add(soffitCap);
 
       const fasciaCap = new THREE.Mesh(
-        new THREE.CylinderGeometry(rOuter + 0.025, rOuter + 0.025, EXP_OVERPASS_THICK - 0.03, 8),
+        new THREE.CylinderGeometry(rOuter + 0.025, rOuter + 0.025, OVERPASS_DECK_THICK - 0.03, 8),
         mats.overpassFascia,
       );
-      fasciaCap.position.set(pt.x, EXP_Y_OVERPASS_DECK - 0.01, pt.y);
+      fasciaCap.position.set(pt.x, deckCenterY - 0.01, pt.y);
       fasciaCap.castShadow = true;
       pavementGroup.add(fasciaCap);
 
       const parapetCap = new THREE.Mesh(
-        new THREE.CylinderGeometry(rOuter + 0.022, rOuter + 0.022, 0.13, 8),
+        new THREE.CylinderGeometry(rOuter + 0.022, rOuter + 0.022, OVERPASS_PARAPET_HEIGHT, 8),
         mats.overpassParapet,
       );
-      parapetCap.position.set(pt.x, deckTopY + 0.065, pt.y);
+      parapetCap.position.set(pt.x, deckTopY + OVERPASS_PARAPET_HEIGHT / 2, pt.y);
       parapetCap.castShadow = true;
       pavementGroup.add(parapetCap);
 
@@ -879,7 +1000,10 @@ function renderRouteDirectionalArrows(
     const rx = -uz * route.laneOffset;
     const rz = ux * route.laneOffset;
     const angle = Math.atan2(ux, uz);
-    const y = seg.elevation === 'overpass' ? EXP_Y_OVERPASS_MARKING + 0.004 : EXP_Y_ARROW;
+    const y =
+      seg.elevation === 'overpass'
+        ? getOverpassDeckCenterY(seg.elevationLevel ?? 1) + OVERPASS_DECK_THICK / 2 + 0.012
+        : EXP_Y_ARROW;
     const count = Math.max(1, Math.floor(len / 3.4));
     for (let i = 0; i < count; i++) {
       const t = (i + 0.5) / count;
@@ -908,7 +1032,9 @@ function renderRouteDirectionalArrows(
     addDirectionChevron(
       markersGroup,
       (seg.p0.x + seg.p1.x) / 2 - uz * route.laneOffset,
-      seg.elevation === 'overpass' ? EXP_Y_OVERPASS_MARKING + 0.004 : EXP_Y_ARROW,
+      seg.elevation === 'overpass'
+        ? getOverpassDeckCenterY(seg.elevationLevel ?? 1) + OVERPASS_DECK_THICK / 2 + 0.012
+        : EXP_Y_ARROW,
       (seg.p0.y + seg.p1.y) / 2 + ux * route.laneOffset,
       Math.atan2(ux, uz),
       route.edgeId,
@@ -936,7 +1062,10 @@ function renderRoutePickingStrips(
     const rz = ux * route.laneOffset;
     const mx = (seg.p0.x + seg.p1.x) / 2 + rx;
     const mz = (seg.p0.y + seg.p1.y) / 2 + rz;
-    const y = seg.elevation === 'overpass' ? EXP_Y_OVERPASS_MARKING + 0.02 : EXP_Y_ARROW + 0.02;
+    const y =
+      seg.elevation === 'overpass'
+        ? getOverpassDeckCenterY(seg.elevationLevel ?? 1) + OVERPASS_DECK_THICK / 2 + 0.028
+        : EXP_Y_ARROW + 0.02;
 
     const mesh = addOrientedBox(
       markersGroup,
@@ -1187,13 +1316,92 @@ export function createExperimentalOctilinearSceneGroup(
 
   // 3. Individual non-merging octilinear routes (reciprocal pair shares single asphalt carriageway)
   const groundSegments: OctilinearSegment[] = [];
+  const allOverpassSegments: Array<{
+    readonly bundleKey: string;
+    readonly seg: OctilinearSegment;
+    readonly width: number;
+  }> = [];
+  const overpassDeckSegments: Array<{ readonly p0: Point2D; readonly p1: Point2D; readonly width: number }> = [];
+  const shadowSources: Array<{
+    readonly edgeId: string;
+    readonly seg: OctilinearSegment;
+    readonly width: number;
+    readonly level: number;
+  }> = [];
+  const collectedBundles = new Set<string>();
+
   for (const route of result.routes) {
     if (route.status === 'unresolved_capacity') continue;
+    const isPrim = !collectedBundles.has(route.bundleKey);
+    collectedBundles.add(route.bundleKey);
     for (const seg of route.segments) {
-      if (seg.elevation === 'ground') groundSegments.push(seg);
+      if (seg.elevation === 'ground') {
+        groundSegments.push(seg);
+      } else {
+        allOverpassSegments.push({ bundleKey: route.bundleKey, seg, width: route.envelopeWidth });
+        if (!seg.isRamp) {
+          overpassDeckSegments.push({ p0: seg.p0, p1: seg.p1, width: route.envelopeWidth });
+          if (isPrim) {
+            shadowSources.push({
+              edgeId: route.edgeId,
+              seg,
+              width: route.envelopeWidth,
+              level: seg.elevationLevel ?? 1,
+            });
+          }
+        }
+      }
     }
   }
 
+  // Emit non-overlapping under-bridge shadow bands (Level 1 first, then Level 2) so stacked bridges
+  // never darken lower ground roads into near-black pools.
+  shadowSources.sort((a, b) => a.level - b.level || a.edgeId.localeCompare(b.edgeId));
+  const emittedShadowRects: ShadowRect[] = [];
+  for (const src of shadowSources) {
+    const dx = src.seg.p1.x - src.seg.p0.x;
+    const dz = src.seg.p1.y - src.seg.p0.y;
+    const len = Math.hypot(dx, dz);
+    if (len <= 0.05) continue;
+    const ux = dx / len;
+    const uz = dz / len;
+    const angle = Math.atan2(dx, dz);
+    const bandWidth = src.width + 0.06;
+    const intervals = computeNonOverlappingShadowIntervals(src.seg.p0, src.seg.p1, emittedShadowRects);
+    const mat = src.level >= 2 ? mats.overpassShadowUpper : mats.overpassShadow;
+    for (const [d0, d1] of intervals) {
+      const subLen = d1 - d0;
+      const dMid = (d0 + d1) / 2;
+      const cx = src.seg.p0.x + ux * dMid;
+      const cz = src.seg.p0.y + uz * dMid;
+      const shadowBand = addOrientedBox(
+        pavementGroup,
+        bandWidth,
+        0.004,
+        subLen,
+        cx,
+        EXP_Y_OVERPASS_SHADOW,
+        cz,
+        angle,
+        mat,
+        `exp_overpass_shadow_${src.edgeId}_L${src.level}`,
+        { elevationLevel: src.level },
+      );
+      shadowBand.castShadow = false;
+      shadowBand.receiveShadow = false;
+      shadowBand.raycast = () => {};
+      emittedShadowRects.push({
+        cx,
+        cz,
+        ux,
+        uz,
+        halfW: bandWidth / 2,
+        halfLen: subLen / 2,
+      });
+    }
+  }
+
+  const placedPiers: Point2D[] = [];
   const renderedBundles = new Set<string>();
   for (const route of result.routes) {
     const isPrimary = !renderedBundles.has(route.bundleKey);
@@ -1206,6 +1414,9 @@ export function createExperimentalOctilinearSceneGroup(
         seg,
         result.crossingZones,
         groundSegments,
+        allOverpassSegments,
+        overpassDeckSegments,
+        placedPiers,
         mats,
         isPrimary,
       );
@@ -1326,7 +1537,6 @@ export function createExperimentalHighlightGroup(
       ? Math.max(0.22, route.asphaltWidth * 0.46)
       : route.asphaltWidth;
     const yBias = target.isSelected ? 0.001 : 0.002;
-    const deckTopY = EXP_Y_OVERPASS_DECK + EXP_OVERPASS_THICK / 2;
 
     let midPt: { x: number; y: number; z: number } = {
       x: route.waypoints[0]?.x ?? 0,
@@ -1348,10 +1558,14 @@ export function createExperimentalHighlightGroup(
       const mz = (seg.p0.y + seg.p1.y) / 2 + rz;
       const angle = Math.atan2(ux, uz);
 
+      const segDeckTopY =
+        getOverpassDeckCenterY(seg.elevationLevel ?? 1) + OVERPASS_DECK_THICK / 2;
+      const segHighlightOverpassY = segDeckTopY + 0.004;
+
       if (seg.elevation === 'overpass' && seg.isRamp) {
         const climbing = (seg.rampToY ?? 1) > (seg.rampFromY ?? 0);
-        const y0 = climbing ? EXP_Y_HIGHLIGHT_GROUND + yBias : EXP_Y_HIGHLIGHT_OVERPASS + yBias;
-        const y1 = climbing ? EXP_Y_HIGHLIGHT_OVERPASS + yBias : EXP_Y_HIGHLIGHT_GROUND + yBias;
+        const y0 = climbing ? EXP_Y_HIGHLIGHT_GROUND + yBias : segHighlightOverpassY + yBias;
+        const y1 = climbing ? segHighlightOverpassY + yBias : EXP_Y_HIGHLIGHT_GROUND + yBias;
         const rampMesh = new THREE.Mesh(
           createExtrudedRamp(laneW, len, y0 - 0.002, y0 + 0.002, y1 - 0.002, y1 + 0.002),
           mat,
@@ -1363,7 +1577,7 @@ export function createExperimentalHighlightGroup(
       } else {
         const y =
           seg.elevation === 'overpass'
-            ? deckTopY + 0.004 + yBias
+            ? segHighlightOverpassY + yBias
             : EXP_Y_HIGHLIGHT_GROUND + yBias;
         const segMesh = addOrientedBox(
           root,

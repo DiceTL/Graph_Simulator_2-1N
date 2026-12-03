@@ -49,10 +49,10 @@ function parseInitialParams(): InitialParams {
   const fixture = PROTOTYPE_FIXTURES.some((f) => f.id === fixtureRaw) ? fixtureRaw! : 'cross4';
 
   const wRaw = params.get('w')?.toUpperCase();
-  const envelope: EnvelopePreset = wRaw === 'W1' || wRaw === 'W2' || wRaw === 'W3' ? wRaw : 'W2';
+  const envelope: EnvelopePreset = wRaw === 'W1' || wRaw === 'W2' || wRaw === 'W3' ? wRaw : 'W3';
 
   const bRaw = params.get('b')?.toUpperCase();
-  const board: BoardPreset = bRaw === 'B1' || bRaw === 'B2' || bRaw === 'B3' ? bRaw : 'B1';
+  const board: BoardPreset = bRaw === 'B1' || bRaw === 'B2' || bRaw === 'B3' ? bRaw : 'B3';
 
   const lRaw = params.get('l')?.toUpperCase();
   const labels: LabelStrategy = lRaw === 'L1' || lRaw === 'L2' || lRaw === 'L3' ? lRaw : 'L2';

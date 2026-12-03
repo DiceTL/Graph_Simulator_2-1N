@@ -177,6 +177,8 @@ export interface OctilinearSegment {
   readonly p1: Point2D;
   readonly axis: OctilinearAxis;
   readonly elevation: 'ground' | 'overpass';
+  /** Overpass tier (1 = standard deck at 0.66u, 2 = upper deck at 1.44u); omitted for ground. */
+  readonly elevationLevel?: number;
   readonly isRamp?: boolean;
   readonly rampFromY?: number;
   readonly rampToY?: number;

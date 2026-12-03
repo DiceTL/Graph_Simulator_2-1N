@@ -259,3 +259,53 @@ Following independent visual review (`GO WITH REFINEMENTS`), a strictly bounded 
 
 - On `town12` at `B1` (`34×24`), the `2.0u` N-S gap between adjacent `3.0×3.0` buildings leaves tight vertical clearance for `C-G | 3` in angled perspective (`48.8°`), where the tall `G` roof peak still slightly clips the bottom edge of the `C-G | 3` plaque (`B2` `40×28` eliminates this completely, with all `19/19` plaques 100% unobstructed).
 - `B2` remains an experimental candidate pending user selection between `B1`, `B2`, and `B3` during formal Change Control.
+
+---
+
+## 9. Final Refinement Pass (`T1.3c` Stage 2 — Multi-Overpass 3D Clearance, Shadow Visibility, H/D Spacing & `W3/B3/L2` vs `W2/B3/L2`)
+
+### 9.1 Blockers Resolved
+
+1. **Multi-Overpass 3D Collision (`image_399141.jpg` Defect):**
+   - **Root Cause:** `crossingZones.ts` previously checked only a `0.45u` 2D centerline distance against `existingElevatedSpans`, ignored full structural width (`envelopeWidth + 2×0.03` fascia/cap/parapet + `0.08u` horizontal clearance), ignored solid ramp embankments (`y = 0` to `capTop`), and had only a single deck elevation (`EXP_Y_OVERPASS_DECK = 0.66`). Consequently, when two elevated routes (`A–B` and `C–D`) crossed in the same zone, both were placed at `0.66u` and physically clipped.
+   - **Correction:** Added `elevationLevel` (`1` at `0.66u`, `2` at `1.44u`, vertical air gap `0.485u >= 0.30u`), full 3D structural clearance (`checkOverpassSegments3DClearance`, `auditOverpassNetwork3DClearance`), and a 4-tier deterministic resolution hierarchy in `resolveCrossingZones` + `octilinearRouter.ts`:
+     1. Attempt a bounded ground-level detour (`<= 1.15×` length, no extra crossings, no new overflow zone) before escalating to multi-level overpasses.
+     2. Otherwise allocate the lowest 3D-clear elevation level (`1`..`2`), expanding upper-level deck margins across lower overpass envelopes and distinct ground segments so solid ramp embankments never intersect lower decks or ground roads.
+     3. Maintain exact per-bundle verified segment lists (`currentSegmentsByBundle`) so partially-elevated routes never drift on finalization.
+     4. Report `unresolved_capacity` honestly if no 3D-clear arrangement exists within Levels 1–2.
+   - **Scene Integration (`prototypeScene.ts`):** Updated decks, soffits, fascia, parapets, coping caps, ramps, bend caps, arrows, picking strips, selection highlights, and `isPierClearOfRoadsAndStructures` to respect `elevationLevel` and avoid placing Level-2 piers through Level-1 decks or ground roads.
+
+2. **Under-Bridge Shadow Occlusion:**
+   - **Root Cause:** Each flat deck emitted an unclipped `0.24`-opacity `overpassShadow` band at `EXP_Y_MARKING + 0.002` (`0.066`), above ground markings (`0.064`) — so stacked shadows dimmed lower white centerlines and accumulated into near-black pools.
+   - **Correction:** Moved shadow bands to `EXP_Y_OVERPASS_SHADOW = 0.0575` (strictly above ground asphalt `0.056` and crossing pads `0.048`, strictly below `EXP_Y_MARKING = 0.064` and `EXP_Y_CURB = 0.086`), softened opacity (`0.15` Level 1, `0.08` Level 2), clipped overlapping shadow bands via `computeNonOverlappingShadowIntervals`, and highlighted ground dashes beneath overpass decks with `mats.crossingStripe` (`0xfef3c7`) so lower routes remain readable in default unselected views while single bridges retain grounded depth.
+
+3. **`congested_fallback` H/D Building & Perimeter Overlap:**
+   - **Root Cause:** Original `congested_fallback` placed `D(-5, 9)` and `H(-7, 9)` only `2.0u` apart in X (and `I/C/K/A` at `2.0–4.0u`), overlapping building meshes (`B1`), lot pads, and access perimeters (`B1`/`B3`).
+   - **Correction:** Shifted `congested_fallback` vertices in `fixtures.ts` to `A(-12,0)`, `B(12,0)`, `C(-4,-9)`, `D(-4,9)`, `E(1,-9)`, `F(1,9)`, `G(9,-9)`, `H(-9,9)`, `I(-9,-9)`, `J(9,9)`, `K(-14,-5)`, `L(14,5)`. Minimum pairwise Chebyshev spacing is `5.0u` (`>= 2×2.5u`), yielding `0` building/lot/perimeter overlaps on `B1`, `B2`, and `B3` while staying inside `34×24` bounds and preserving congestion + `overpass_fallback` on `B3`.
+
+### 9.2 `W3/B3/L2` vs `W2/B3/L2` Quantitative Comparison
+
+All measurements on `B3` (`34×24` board, `2.6u` buildings, `lotHalfExtent = 1.9`, `attachmentOffset = 2.0`) with `L2` labels:
+- Diagonal lattice pitch: `0.7071u`; nominal perpendicular diagonal gap: `0.1071u` (`W3`, `0.60u`) vs `0.2071u` (`W2`, `0.50u`).
+- Across all 8 benchmarked fixtures (`narrow_corridor_stress`, `town12`, `k6`, `star_k1_12`, `congested_fallback`, `k33`, `k5`, `star_k1_9`), **both** `W3/B3/L2` and `W2/B3/L2` achieved `0` narrowed routes, `0` unresolved routes, `0` L2 plaque collisions, `0` unplaced plaques, and `0` building/perimeter overlaps.
+
+| Fixture | Config | Nom / Ovp / Unr | CZ (Ovp Zones) | Min Non-Cross Sep (Rendered Curb Gap) | Median Time (ms) |
+|---|---|---:|---:|---:|---:|
+| `narrow_corridor_stress` | `W3/B3/L2` | `5 / 0 / 0` | `0 (0)` | `0.7071u` (`0.1071u`) | `37.2` |
+| `narrow_corridor_stress` | `W2/B3/L2` | `5 / 0 / 0` | `0 (0)` | `0.7071u` (`0.2071u`) | `26.5` |
+| `town12` | `W3/B3/L2` | `19 / 0 / 0` | `1 (0)` | `2.0000u` (`1.4000u`) | `8.0` |
+| `town12` | `W2/B3/L2` | `19 / 0 / 0` | `1 (0)` | `2.0000u` (`1.5000u`) | `7.5` |
+| `k6` | `W3/B3/L2` | `15 / 0 / 0` | `11 (0)` | `0.7071u` (`0.1071u`) | `237.2` |
+| `k6` | `W2/B3/L2` | `15 / 0 / 0` | `13 (0)` | `0.7071u` (`0.2071u`) | `214.2` |
+| `star_k1_12` | `W3/B3/L2` | `12 / 0 / 0` | `0 (0)` | `1.0000u` (`0.4000u`) | `10.8` |
+| `star_k1_12` | `W2/B3/L2` | `12 / 0 / 0` | `0 (0)` | `1.0000u` (`0.5000u`) | `8.3` |
+| `congested_fallback` | `W3/B3/L2` | `5 / 1 / 0` | `7 (1)` | `5.0000u` (`4.4000u`) | `241.2` |
+| `congested_fallback` | `W2/B3/L2` | `5 / 1 / 0` | `7 (1)` | `5.0000u` (`4.5000u`) | `222.9` |
+
+### 9.3 Final Experimental Recommendation & Deferred Enhancement
+
+- **Recommended Balanced Default: `W2/B3/L2`** (`0.50u` road envelope, `34×24` board with `2.6u` buildings, `L2` one-plaque-per-edge). `B3` resolves the `town12` perspective `C-G | 3` roof-occlusion issue seen on `B1` while keeping the compact `34×24` diorama footprint, and `W2` provides `0.2071u` rendered outer-curb separation on `0.7071u` parallel diagonal corridors (`~2×` `W3`'s `0.1071u`), making dense graphs (`narrow_corridor_stress`, `k6`) noticeably easier to visually separate.
+- **Viable Alternative: `W3/B3/L2`** (`0.60u` road envelope) passes every capacity, 3D-clearance, and L2-label check with `0` regressions and gives stronger road visual weight on sparser town layouts (`town12`), at the tradeoff of tighter `0.1071u` diagonal curb gaps in dense parallel corridors.
+- **Deferred Visual Enhancement (Not Implemented):** A chamfered/octagonal access perimeter (clipping the four corners of the square perimeter) was proposed by the user and explicitly deferred. The current square perimeter already supports diagonal approaches and `>=12`-degree vertices; chamfered perimeters remain a possible later visual enhancement without reopening the routing architecture.
+- **Remaining Limitations:** On `town12` (`B3`) in angled `48.8°` perspective, the far-right `D–H | 5` plaque sits partially behind building `H`'s roof peak due to the fixed camera angle (though `19/19` plaques are placed with `0` collisions in 2D).
+- **Stage 2 Verification:** `npm run typecheck` PASS; `npm run lint` PASS; `npm test` PASS (`13/13` files, `125/125` tests, up from `116`); `npm run build` PASS; Chrome Stable (`Google Chrome 158.0.8127.107`, `1440×900`) captured 13 final screenshots (`F01`–`F13`) in [`docs/experiments/octilinear-screenshots-final/`](./octilinear-screenshots-final/manifest-final.json) with `0` JS/WebGL errors (`1` initial `/favicon.ico` 404 on `F01`, `0` warnings).

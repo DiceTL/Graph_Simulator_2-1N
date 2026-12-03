@@ -243,14 +243,14 @@ export const PROTOTYPE_FIXTURES: readonly PrototypeFixtureDefinition[] = [
         [
           { pos: { x: -12, y: 0 }, style: 'cottage_terracotta' }, // A (E-W z=0)
           { pos: { x: 12, y: 0 }, style: 'timber_house' }, // B
-          { pos: { x: -5, y: -9 }, style: 'stepped_townhouse' }, // C (shifted N-S crossing cluster)
-          { pos: { x: -5, y: 9 }, style: 'bakery_shop' }, // D
-          { pos: { x: 0, y: -9 }, style: 'brick_apartment' }, // E (N-S x=0)
-          { pos: { x: 0, y: 9 }, style: 'clock_hall' }, // F
-          { pos: { x: 7, y: -9 }, style: 'cottage_terracotta' }, // G (NE-SW)
-          { pos: { x: -7, y: 9 }, style: 'timber_house' }, // H
-          { pos: { x: -10, y: -9 }, style: 'stepped_townhouse' }, // I (NW-SE)
-          { pos: { x: 10, y: 9 }, style: 'bakery_shop' }, // J
+          { pos: { x: -4, y: -9 }, style: 'stepped_townhouse' }, // C (shifted N-S crossing cluster)
+          { pos: { x: -4, y: 9 }, style: 'bakery_shop' }, // D
+          { pos: { x: 1, y: -9 }, style: 'brick_apartment' }, // E (N-S x=1)
+          { pos: { x: 1, y: 9 }, style: 'clock_hall' }, // F
+          { pos: { x: 9, y: -9 }, style: 'cottage_terracotta' }, // G (NE-SW)
+          { pos: { x: -9, y: 9 }, style: 'timber_house' }, // H
+          { pos: { x: -9, y: -9 }, style: 'stepped_townhouse' }, // I (NW-SE)
+          { pos: { x: 9, y: 9 }, style: 'bakery_shop' }, // J
           { pos: { x: -14, y: -5 }, style: 'brick_apartment' }, // K (6th chord -> overpass fallback)
           { pos: { x: 14, y: 5 }, style: 'clock_hall' }, // L
         ],

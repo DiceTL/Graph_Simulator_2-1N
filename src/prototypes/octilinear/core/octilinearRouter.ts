@@ -3,6 +3,8 @@ import { allocateVertexAccessPerimeter, type IncidentBundleRef } from './accessP
 import {
   buildSegmentsWithOverpassSpans,
   computeMinNonCrossingSeparation,
+  OVERPASS_FASCIA_EXTRA_HALF_WIDTH,
+  OVERPASS_HORIZONTAL_CLEARANCE,
   resolveCrossingZones,
   type RawRoutedBundle,
 } from './crossingZones.ts';
@@ -289,7 +291,14 @@ function evaluateStepClearance(
     if (other.elevation !== elevation) continue;
 
     if (other.axis === myAxis) {
-      const reqSep = (trackWidth + other.width) / 2 + minGap;
+      const reqSep =
+        elevation === 'overpass'
+          ? trackWidth / 2 +
+            OVERPASS_FASCIA_EXTRA_HALF_WIDTH +
+            other.width / 2 +
+            OVERPASS_FASCIA_EXTRA_HALF_WIDTH +
+            OVERPASS_HORIZONTAL_CLEARANCE
+          : (trackWidth + other.width) / 2 + minGap;
       const d = segmentToSegmentDistance(p0, p1, other.p0, other.p1);
       if (d < reqSep - 1e-4) {
         return { allowed: false, extraCost: 0, lockNextStraight: false };
@@ -351,6 +360,7 @@ function searchOctilinearPath(
   bounds: LatticeBounds,
   reservedAttachments: readonly PerimeterAttachment[],
   currentBundleKey: string,
+  exclusionZone?: { readonly center: Point2D; readonly radius: number },
 ): Point2D[] | null {
   const halfWidth = trackWidth / 2;
   const startNode = !segmentHitsAnyBuilding(startAtt.point, startAtt.launchPoint, halfWidth, obstacles)
@@ -425,6 +435,22 @@ function searchOctilinearPath(
     if (att.bundleKey === currentBundleKey) continue;
     markReserved(att.point);
     markReserved(att.launchPoint);
+  }
+  if (exclusionZone) {
+    const exR = exclusionZone.radius;
+    const ex0 = Math.max(bounds.minIx, Math.floor((exclusionZone.center.x - exR) / INTERNAL_LATTICE_STEP));
+    const ex1 = Math.min(bounds.maxIx, Math.ceil((exclusionZone.center.x + exR) / INTERNAL_LATTICE_STEP));
+    const ez0 = Math.max(bounds.minIz, Math.floor((exclusionZone.center.y - exR) / INTERNAL_LATTICE_STEP));
+    const ez1 = Math.min(bounds.maxIz, Math.ceil((exclusionZone.center.y + exR) / INTERNAL_LATTICE_STEP));
+    for (let ix = ex0; ix <= ex1; ix++) {
+      const wx = ix * INTERNAL_LATTICE_STEP;
+      for (let iz = ez0; iz <= ez1; iz++) {
+        const wz = iz * INTERNAL_LATTICE_STEP;
+        if (Math.hypot(wx - exclusionZone.center.x, wz - exclusionZone.center.y) <= exR) {
+          blockedNode[(ix - bounds.minIx) * spanZ + (iz - bounds.minIz)] = 1;
+        }
+      }
+    }
   }
 
   // Never block the bundle's own start/end launch nodes
@@ -521,6 +547,13 @@ function searchOctilinearPath(
               clipped = true;
               break;
             }
+          }
+          if (
+            !clipped &&
+            exclusionZone &&
+            Math.hypot(midX - exclusionZone.center.x, midY - exclusionZone.center.y) <= exclusionZone.radius
+          ) {
+            clipped = true;
           }
           if (clipped) continue;
         }
@@ -906,12 +939,142 @@ export function computeExperimentalOctilinearNetwork(
     }
   }
 
-  // 6. Resolve Crossing Zones & congested overpass fallbacks
-  const { crossingZones, updatedRoutes, pairwiseIntersectionCount } = resolveCrossingZones(
-    rawBundles,
-    initialRoutes,
-    envelope,
-  );
+  // 6. Resolve Crossing Zones & congested overpass fallbacks (with bounded ground-detour option)
+  const bundleRouteMeta = new Map<
+    string,
+    {
+      readonly loAtt: PerimeterAttachment;
+      readonly hiAtt: PerimeterAttachment;
+      readonly usedWidth: number;
+      readonly usedMinGap: number;
+    }
+  >();
+  for (let i = 0; i < rawBundles.length; i++) {
+    const rb = rawBundles[i]!;
+    const routeSample = initialRoutes.find((r) => r.bundleKey === rb.bundleKey);
+    const bMeta = bundles[i]!;
+    const loAtt = attachmentLookup.get(`${bMeta.loVertex.id}::${rb.bundleKey}`)!;
+    const hiAtt = attachmentLookup.get(`${bMeta.hiVertex.id}::${rb.bundleKey}`)!;
+    bundleRouteMeta.set(rb.bundleKey, {
+      loAtt,
+      hiAtt,
+      usedWidth: rb.envelopeWidth,
+      usedMinGap: routeSample?.status === 'narrowed' ? envelope.narrowedMinGap : envelope.minVisibleGap,
+    });
+  }
+
+  const polylineLength = (pts: readonly Point2D[]): number => {
+    let total = 0;
+    for (let i = 0; i < pts.length - 1; i++) total += dist2D(pts[i]!, pts[i + 1]!);
+    return total;
+  };
+
+  const countGroundCrossingsFor = (
+    bk: string,
+    waypoints: readonly Point2D[],
+    others: readonly RawRoutedBundle[],
+  ): number => {
+    let count = 0;
+    for (const o of others) {
+      if (o.bundleKey === bk || o.elevation !== 'ground') continue;
+      for (let i = 0; i < waypoints.length - 1; i++) {
+        for (let j = 0; j < o.waypoints.length - 1; j++) {
+          if (intersectSegmentsStrict(waypoints[i]!, waypoints[i + 1]!, o.waypoints[j]!, o.waypoints[j + 1]!, 1e-4)) {
+            count += 1;
+          }
+        }
+      }
+    }
+    return count;
+  };
+
+  const detouredBundles = new Set<string>();
+  const tryGroundDetour = (
+    bundleKey: string,
+    zoneCenter: Point2D,
+    zoneRadius: number,
+  ): readonly Point2D[] | null => {
+    if (detouredBundles.has(bundleKey)) return null;
+    const rb = rawBundles.find((b) => b.bundleKey === bundleKey);
+    const meta = bundleRouteMeta.get(bundleKey);
+    if (!rb || !meta || rb.elevation !== 'ground') return null;
+
+    const tempIndex = new SegmentSpatialIndex();
+    for (const other of rawBundles) {
+      if (other.bundleKey === bundleKey) continue;
+      registerBundleSegments(other.bundleKey, other.waypoints, other.envelopeWidth, other.elevation, tempIndex);
+    }
+
+    const detourPath = searchOctilinearPath(
+      meta.loAtt,
+      meta.hiAtt,
+      meta.usedWidth,
+      meta.usedMinGap,
+      'ground',
+      obstacles,
+      tempIndex,
+      bounds,
+      allAttachments,
+      bundleKey,
+      { center: zoneCenter, radius: zoneRadius + envelope.totalWidth + 0.35 },
+    );
+    if (!detourPath) return null;
+
+    const origLen = polylineLength(rb.waypoints);
+    const detLen = polylineLength(detourPath);
+    if (detLen > origLen * 1.15 + 1e-4) return null;
+
+    const origCross = countGroundCrossingsFor(bundleKey, rb.waypoints, rawBundles);
+    const detCross = countGroundCrossingsFor(bundleKey, detourPath, rawBundles);
+    if (detCross > origCross) return null;
+
+    const baselineCz = resolveCrossingZones(rawBundles, initialRoutes, envelope);
+    const candidateBundles = rawBundles.map((b) =>
+      b.bundleKey === bundleKey ? { ...b, waypoints: detourPath } : b,
+    );
+    const candidateRoutes = initialRoutes.map((r) => {
+      if (r.bundleKey !== bundleKey) return r;
+      const forward = r.sourceId === bundles.find((b) => b.bundleKey === bundleKey)!.loVertex.id;
+      const edgeWaypoints = forward ? detourPath : [...detourPath].reverse();
+      return {
+        ...r,
+        waypoints: edgeWaypoints,
+        segments: buildSegmentsWithOverpassSpans(edgeWaypoints, 'ground', []),
+      };
+    });
+    const candidateCz = resolveCrossingZones(candidateBundles, candidateRoutes, envelope);
+    const candFallbackZones = candidateCz.crossingZones.filter((z) => z.resolution === 'overpass_fallback').length;
+    const baseFallbackZones = baselineCz.crossingZones.filter((z) => z.resolution === 'overpass_fallback').length;
+    const candUnresolved = candidateCz.updatedRoutes.filter((r) => r.status === 'unresolved_capacity').length;
+    if (candUnresolved > 0 || candFallbackZones > baseFallbackZones) return null;
+
+    detouredBundles.add(bundleKey);
+    return detourPath;
+  };
+
+  let czResult = resolveCrossingZones(rawBundles, initialRoutes, envelope, { tryGroundDetour });
+  while (czResult.detourApplied) {
+    const { bundleKey, waypoints } = czResult.detourApplied;
+    const bundleEntry = bundles.find((b) => b.bundleKey === bundleKey)!;
+    for (let i = 0; i < rawBundles.length; i++) {
+      if (rawBundles[i]!.bundleKey === bundleKey) {
+        rawBundles[i] = { ...rawBundles[i]!, waypoints };
+      }
+    }
+    for (let i = 0; i < initialRoutes.length; i++) {
+      const r = initialRoutes[i]!;
+      if (r.bundleKey !== bundleKey) continue;
+      const forward = r.sourceId === bundleEntry.loVertex.id;
+      const edgeWaypoints = forward ? waypoints : [...waypoints].reverse();
+      initialRoutes[i] = {
+        ...r,
+        waypoints: edgeWaypoints,
+        segments: buildSegmentsWithOverpassSpans(edgeWaypoints, 'ground', []),
+      };
+    }
+    czResult = resolveCrossingZones(rawBundles, initialRoutes, envelope, { tryGroundDetour });
+  }
+  const { crossingZones, updatedRoutes, pairwiseIntersectionCount } = czResult;
 
   const routesByEdgeId = new Map(updatedRoutes.map((r) => [r.edgeId, r]));
 

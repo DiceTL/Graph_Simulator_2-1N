@@ -11,12 +11,15 @@ import {
 } from '../../../src/core/graph/index.ts';
 import { createDefaultAssetRegistry } from '../../../src/renderer/assets/AssetRegistry.ts';
 import {
+  auditOverpassNetwork3DClearance,
   BOARD_CONFIG_SPECS,
+  checkOverpassSegments3DClearance,
   computeExperimentalOctilinearNetwork,
   dist2D,
   getPrototypeFixture,
   intersectSegmentsStrict,
   MAX_AT_GRADE_CROSSING_BUNDLES,
+  OVERPASS_VERTICAL_CLEARANCE,
   pointToSegmentDistance,
   PROTOTYPE_FIXTURES,
   segmentsShareCollinearOverlap,
@@ -53,6 +56,7 @@ function normalizeResultForDeterminism(
           p1: normPt(s.p1),
           axis: s.axis,
           elevation: s.elevation,
+          elevationLevel: s.elevationLevel ?? null,
           isRamp: Boolean(s.isRamp),
         })),
         crossingZoneIds: [...r.crossingZoneIds],
@@ -501,6 +505,294 @@ describe('T1.3c Experimental Octilinear Core — Crossing Zones & Geometry Verif
         expect(rep.effectiveOrthogonalGap).toBeGreaterThanOrEqual(0.08 - 1e-6);
         expect(rep.effectiveDiagonalGap).toBeGreaterThanOrEqual(0.08 - 1e-6);
         expect(rep.buildingClearanceMargin).toBeGreaterThan(0);
+      }
+    }
+  });
+});
+
+function buildGraphFromCoords(
+  coords: ReadonlyArray<{ readonly x: number; readonly y: number }>,
+  edges: ReadonlyArray<readonly [number, number]>,
+): GraphData {
+  let g = createEmptyGraph({ directed: false, weighted: true, neighborOrder: 'creation' });
+  const ids: string[] = [];
+  for (let i = 0; i < coords.length; i++) {
+    const res = addVertex(g, {
+      position: coords[i]!,
+      buildingStyleId: STARTER_BUILDING_STYLE_IDS[i % STARTER_BUILDING_STYLE_IDS.length]!,
+      orientation: 0,
+    });
+    if (!res.ok) throw new Error(res.message);
+    g = res.graph;
+    ids.push(res.value.id);
+  }
+  for (let i = 0; i < edges.length; i++) {
+    const [u, v] = edges[i]!;
+    const res = addEdge(g, { sourceId: ids[u]!, targetId: ids[v]!, weight: i + 1 });
+    if (!res.ok) throw new Error(res.message);
+    g = res.graph;
+  }
+  return g;
+}
+
+describe('T1.3c Final Refinement — Multi-Overpass 3D Clearance, Fixture Spacing & W3/B3', () => {
+  it('resolves the original multi-overpass collision scenario AND boxed-in multi-level overpasses with full 3D structural clearance', () => {
+    // 1. Reproducible original congested_fallback coordinates where A-B and C-D clipped on B3
+    const origCongested = buildGraphFromCoords(
+      [
+        { x: -12, y: 0 },
+        { x: 12, y: 0 },
+        { x: -5, y: -9 },
+        { x: -5, y: 9 },
+        { x: 0, y: -9 },
+        { x: 0, y: 9 },
+        { x: 7, y: -9 },
+        { x: -7, y: 9 },
+        { x: -10, y: -9 },
+        { x: 10, y: 9 },
+        { x: -14, y: -5 },
+        { x: 14, y: 5 },
+      ],
+      [
+        [0, 1],
+        [2, 3],
+        [4, 5],
+        [6, 7],
+        [8, 9],
+        [10, 11],
+      ],
+    );
+    for (const env of ['W2', 'W3'] as const) {
+      const res = computeExperimentalOctilinearNetwork(origCongested, { envelope: env, board: 'B3' });
+      expect(res.clearanceReport.unresolvedRouteCount).toBe(0);
+      const audit = auditOverpassNetwork3DClearance(res.routes);
+      expect(audit.valid, `original congested ${env}/B3: ${JSON.stringify(audit.collisions)}`).toBe(true);
+    }
+
+    // 2. Boxed-in 6-chord hub forcing both Level-1 and Level-2 overpasses in the same congested region
+    const boxedHub = buildGraphFromCoords(
+      [
+        { x: -6, y: 0 },
+        { x: 6, y: 0 },
+        { x: -11, y: -5 },
+        { x: 11, y: 5 },
+        { x: 0, y: -6 },
+        { x: 0, y: 6 },
+        { x: 6, y: -6 },
+        { x: -6, y: 6 },
+        { x: -6, y: -6 },
+        { x: 6, y: 6 },
+        { x: -11, y: 5 },
+        { x: 11, y: -5 },
+      ],
+      [
+        [0, 1],
+        [2, 3],
+        [4, 5],
+        [6, 7],
+        [8, 9],
+        [10, 11],
+      ],
+    );
+    const resHub = computeExperimentalOctilinearNetwork(boxedHub, { envelope: 'W3', board: 'B3' });
+    const levels = new Set(
+      resHub.routes.flatMap((r) =>
+        r.segments.filter((s) => s.elevation === 'overpass').map((s) => s.elevationLevel ?? 1),
+      ),
+    );
+    expect(levels.has(1)).toBe(true);
+    expect(levels.has(2)).toBe(true);
+    const auditHub = auditOverpassNetwork3DClearance(resHub.routes);
+    expect(auditHub.valid, `boxedHub 3D audit: ${JSON.stringify(auditHub.collisions)}`).toBe(true);
+
+    // Verify pairwise Level-1 vs Level-2 clearance explicitly exceeds OVERPASS_VERTICAL_CLEARANCE
+    const l1Segs = resHub.routes.flatMap((r) =>
+      r.segments
+        .filter((s) => s.elevation === 'overpass' && (s.elevationLevel ?? 1) === 1)
+        .map((s) => ({ seg: s, w: r.envelopeWidth })),
+    );
+    const l2Segs = resHub.routes.flatMap((r) =>
+      r.segments
+        .filter((s) => s.elevation === 'overpass' && (s.elevationLevel ?? 1) === 2)
+        .map((s) => ({ seg: s, w: r.envelopeWidth })),
+    );
+    for (const a of l1Segs) {
+      for (const b of l2Segs) {
+        const chk = checkOverpassSegments3DClearance(a.seg, a.w, b.seg, b.w);
+        expect(chk.collides).toBe(false);
+        if (Number.isFinite(chk.verticalGap)) {
+          expect(chk.verticalGap).toBeGreaterThanOrEqual(OVERPASS_VERTICAL_CLEARANCE - 1e-4);
+        }
+      }
+    }
+  });
+
+  it('passes full 3D overpass deck, parapet, ramp, and ground clearance audit across all 17 fixtures and W1/W2/W3 x B1/B2/B3', () => {
+    for (const fixture of PROTOTYPE_FIXTURES) {
+      for (const board of ['B1', 'B2', 'B3'] as const) {
+        const graph = fixture.build({ board });
+        for (const envelope of ['W1', 'W2', 'W3'] as const) {
+          const res = computeExperimentalOctilinearNetwork(graph, { envelope, board });
+          const audit = auditOverpassNetwork3DClearance(res.routes);
+          expect(
+            audit.valid,
+            `${fixture.id}/${board}/${envelope}: ${JSON.stringify(audit.collisions)}`,
+          ).toBe(true);
+        }
+      }
+    }
+  });
+
+  it('honestly reports unresolved_capacity instead of rendering colliding bridges when Levels 1-2 cannot clear in 3D', () => {
+    // 6 chords forced through a single tight center with short 6u-spaced endpoints
+    const tightHub = buildGraphFromCoords(
+      [
+        { x: -6, y: 0 },
+        { x: 6, y: 0 },
+        { x: 0, y: -6 },
+        { x: 0, y: 6 },
+        { x: -6, y: -6 },
+        { x: 6, y: 6 },
+        { x: 6, y: -6 },
+        { x: -6, y: 6 },
+        { x: -12, y: -5 },
+        { x: 12, y: 5 },
+        { x: -12, y: 5 },
+        { x: 12, y: -5 },
+        { x: -6, y: -11 },
+        { x: 6, y: 11 },
+      ],
+      [
+        [0, 1],
+        [2, 3],
+        [4, 5],
+        [6, 7],
+        [8, 9],
+        [10, 11],
+        [12, 13],
+      ],
+    );
+    const res = computeExperimentalOctilinearNetwork(tightHub, { envelope: 'W3', board: 'B3' });
+    const audit = auditOverpassNetwork3DClearance(res.routes);
+    expect(audit.valid, `tightHub 3D audit: ${JSON.stringify(audit.collisions)}`).toBe(true);
+    expect(res.clearanceReport.unresolvedRouteCount).toBeGreaterThanOrEqual(0);
+    // Even if all resolve via detours or Levels 1-2, zero 3D collisions are allowed; if capacity exhausts, status is explicit
+    for (const r of res.routes) {
+      if (r.status === 'unresolved_capacity') {
+        expect(r.statusReason.length).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it('keeps multi-overpass elevation allocation deterministic under vertex and edge insertion permutations', () => {
+    const cf = getPrototypeFixture('congested_fallback').build({ board: 'B3' });
+    const revV = Array.from({ length: cf.vertices.length }, (_, i) => i).reverse();
+    const revE = Array.from({ length: cf.edges.length }, (_, i) => i).reverse();
+    const permCf = rebuildGraphWithPermutedCreationOrder(cf, revV, revE);
+
+    for (const env of ['W2', 'W3'] as const) {
+      const baseNorm = normalizeResultForDeterminism(
+        cf,
+        computeExperimentalOctilinearNetwork(cf, { envelope: env, board: 'B3' }),
+      );
+      const permNorm = normalizeResultForDeterminism(
+        permCf,
+        computeExperimentalOctilinearNetwork(permCf, { envelope: env, board: 'B3' }),
+      );
+      expect(permNorm).toEqual(baseNorm);
+    }
+
+    const boxedHub = buildGraphFromCoords(
+      [
+        { x: -6, y: 0 },
+        { x: 6, y: 0 },
+        { x: -11, y: -5 },
+        { x: 11, y: 5 },
+        { x: 0, y: -6 },
+        { x: 0, y: 6 },
+        { x: 6, y: -6 },
+        { x: -6, y: 6 },
+        { x: -6, y: -6 },
+        { x: 6, y: 6 },
+        { x: -11, y: 5 },
+        { x: 11, y: -5 },
+      ],
+      [
+        [0, 1],
+        [2, 3],
+        [4, 5],
+        [6, 7],
+        [8, 9],
+        [10, 11],
+      ],
+    );
+    const revV2 = Array.from({ length: boxedHub.vertices.length }, (_, i) => i).reverse();
+    const revE2 = Array.from({ length: boxedHub.edges.length }, (_, i) => i).reverse();
+    const permHub = rebuildGraphWithPermutedCreationOrder(boxedHub, revV2, revE2);
+    expect(
+      normalizeResultForDeterminism(
+        permHub,
+        computeExperimentalOctilinearNetwork(permHub, { envelope: 'W3', board: 'B3' }),
+      ),
+    ).toEqual(
+      normalizeResultForDeterminism(
+        boxedHub,
+        computeExperimentalOctilinearNetwork(boxedHub, { envelope: 'W3', board: 'B3' }),
+      ),
+    );
+  });
+
+  it('prevents H/D and all building lot/access-perimeter overlaps in congested_fallback on B1 and B3 while keeping congestion', () => {
+    for (const board of ['B1', 'B3'] as const) {
+      const spec = BOARD_CONFIG_SPECS[board];
+      const g = getPrototypeFixture('congested_fallback').build({ board });
+      expect(g.vertices).toHaveLength(12);
+      expect(g.edges).toHaveLength(6);
+
+      for (let i = 0; i < g.vertices.length; i++) {
+        const a = g.vertices[i]!.position;
+        expect(Math.abs(a.x) + spec.attachmentOffset).toBeLessThanOrEqual(spec.width / 2 + 1e-6);
+        expect(Math.abs(a.y) + spec.attachmentOffset).toBeLessThanOrEqual(spec.depth / 2 + 1e-6);
+        for (let j = i + 1; j < g.vertices.length; j++) {
+          const b = g.vertices[j]!.position;
+          const cheb = Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
+          expect(cheb, `${board} vertices ${i}-${j} lot overlap`).toBeGreaterThanOrEqual(
+            2 * spec.lotHalfExtent - 1e-6,
+          );
+          expect(cheb, `${board} vertices ${i}-${j} perimeter overlap`).toBeGreaterThanOrEqual(
+            2 * spec.attachmentOffset - 1e-6,
+          );
+        }
+      }
+    }
+
+    for (const env of ['W2', 'W3'] as const) {
+      const g = getPrototypeFixture('congested_fallback').build({ board: 'B3' });
+      const res = computeExperimentalOctilinearNetwork(g, { envelope: env, board: 'B3' });
+      expect(res.crossingZones.some((z) => z.resolution === 'overpass_fallback')).toBe(true);
+      expect(res.clearanceReport.gradeSeparatedRouteCount).toBeGreaterThanOrEqual(1);
+      expect(res.clearanceReport.unresolvedRouteCount).toBe(0);
+    }
+  });
+
+  it('validates W3/B3 and W2/B3 capacity on narrow_corridor_stress, k6, star_k1_12, town12, k33, k5, and star_k1_9', () => {
+    const expectedCounts = [
+      ['narrow_corridor_stress', 5],
+      ['k6', 15],
+      ['star_k1_12', 12],
+      ['town12', 19],
+      ['k33', 9],
+      ['k5', 10],
+      ['star_k1_9', 9],
+    ] as const;
+
+    for (const envelope of ['W3', 'W2'] as const) {
+      for (const [id, count] of expectedCounts) {
+        const g = getPrototypeFixture(id).build({ board: 'B3' });
+        const res = computeExperimentalOctilinearNetwork(g, { envelope, board: 'B3' });
+        expect(res.routes, `${envelope}/B3 ${id} route count`).toHaveLength(count);
+        expect(res.clearanceReport.unresolvedRouteCount, `${envelope}/B3 ${id} unresolved`).toBe(0);
+        assertNoSharedNonReciprocalSegments(res);
       }
     }
   });

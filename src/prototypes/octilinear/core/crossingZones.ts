@@ -21,6 +21,185 @@ export const MAX_AT_GRADE_CROSSING_BUNDLES = 3;
 export const MAX_AT_GRADE_CLUSTER_SPAN = 1.6;
 export const OVERPASS_RAMP_LENGTH = 1.0;
 export const OVERPASS_DECK_MARGIN = 0.65;
+export const MAX_OVERPASS_LEVELS = 2;
+export const OVERPASS_DECK_BASE_Y = 0.66;
+export const OVERPASS_DECK_THICK = 0.14;
+export const OVERPASS_LEVEL_STEP_Y = 0.78;
+export const OVERPASS_PARAPET_HEIGHT = 0.13;
+export const OVERPASS_CAP_HEIGHT = 0.025;
+export const OVERPASS_FASCIA_EXTRA_HALF_WIDTH = 0.03;
+export const OVERPASS_HORIZONTAL_CLEARANCE = 0.08;
+export const OVERPASS_VERTICAL_CLEARANCE = 0.3;
+export const OVERPASS_GROUND_CURB_TOP_Y = 0.086;
+
+export function getOverpassDeckCenterY(elevationLevel = 1): number {
+  return OVERPASS_DECK_BASE_Y + (Math.max(1, elevationLevel) - 1) * OVERPASS_LEVEL_STEP_Y;
+}
+
+export function getOverpassSegmentYRangeAt(
+  seg: OctilinearSegment,
+  t: number,
+): { readonly yBot: number; readonly yTop: number } {
+  const level = seg.elevationLevel ?? 1;
+  const deckCenter = getOverpassDeckCenterY(level);
+  const deckBot = deckCenter - OVERPASS_DECK_THICK / 2;
+  const deckTop = deckCenter + OVERPASS_DECK_THICK / 2;
+  const capTop = deckTop + OVERPASS_PARAPET_HEIGHT + OVERPASS_CAP_HEIGHT;
+  if (!seg.isRamp) {
+    return { yBot: deckBot, yTop: capTop };
+  }
+  const climbing = (seg.rampToY ?? 1) > (seg.rampFromY ?? 0);
+  const groundTop = OVERPASS_GROUND_CURB_TOP_Y + OVERPASS_CAP_HEIGHT;
+  const yTop0 = climbing ? groundTop : capTop;
+  const yTop1 = climbing ? capTop : groundTop;
+  const clampedT = Math.max(0, Math.min(1, t));
+  return { yBot: 0, yTop: yTop0 + (yTop1 - yTop0) * clampedT };
+}
+
+export interface Overpass3DClearanceResult {
+  readonly collides: boolean;
+  readonly horizontalDistance: number;
+  readonly verticalGap: number;
+}
+
+export function checkOverpassSegments3DClearance(
+  segA: OctilinearSegment,
+  widthA: number,
+  segB: OctilinearSegment,
+  widthB: number,
+): Overpass3DClearanceResult {
+  const reqHorizCenterDist =
+    widthA / 2 +
+    OVERPASS_FASCIA_EXTRA_HALF_WIDTH +
+    widthB / 2 +
+    OVERPASS_FASCIA_EXTRA_HALF_WIDTH +
+    OVERPASS_HORIZONTAL_CLEARANCE;
+  const d2D = segmentToSegmentDistance(segA.p0, segA.p1, segB.p0, segB.p1);
+  if (d2D >= reqHorizCenterDist - 1e-5) {
+    return { collides: false, horizontalDistance: d2D, verticalGap: Infinity };
+  }
+
+  if (!segA.isRamp && !segB.isRamp) {
+    const rA = getOverpassSegmentYRangeAt(segA, 0.5);
+    const rB = getOverpassSegmentYRangeAt(segB, 0.5);
+    const vGap = Math.max(rA.yBot - rB.yTop, rB.yBot - rA.yTop);
+    return {
+      collides: vGap < OVERPASS_VERTICAL_CLEARANCE - 1e-5,
+      horizontalDistance: d2D,
+      verticalGap: vGap,
+    };
+  }
+
+  const samples = 20;
+  const samplePairs: Array<[number, number]> = [];
+  const hit = intersectSegmentsStrict(segA.p0, segA.p1, segB.p0, segB.p1, -1e-4);
+  if (hit) {
+    samplePairs.push([hit.t, hit.u]);
+  }
+  for (let i = 0; i <= samples; i++) {
+    const ta = i / samples;
+    for (let j = 0; j <= samples; j++) {
+      samplePairs.push([ta, j / samples]);
+    }
+  }
+
+  let minVGap = Infinity;
+  for (const [ta, tb] of samplePairs) {
+    const pa: Point2D = {
+      x: segA.p0.x + (segA.p1.x - segA.p0.x) * ta,
+      y: segA.p0.y + (segA.p1.y - segA.p0.y) * ta,
+    };
+    const pb: Point2D = {
+      x: segB.p0.x + (segB.p1.x - segB.p0.x) * tb,
+      y: segB.p0.y + (segB.p1.y - segB.p0.y) * tb,
+    };
+    if (dist2D(pa, pb) < reqHorizCenterDist - 1e-5) {
+      const rA = getOverpassSegmentYRangeAt(segA, ta);
+      const rB = getOverpassSegmentYRangeAt(segB, tb);
+      const vGap = Math.max(rA.yBot - rB.yTop, rB.yBot - rA.yTop);
+      if (vGap < minVGap) minVGap = vGap;
+      if (vGap < OVERPASS_VERTICAL_CLEARANCE - 1e-5) {
+        return { collides: true, horizontalDistance: d2D, verticalGap: vGap };
+      }
+    }
+  }
+
+  return { collides: false, horizontalDistance: d2D, verticalGap: minVGap };
+}
+
+export interface Overpass3DClearanceAudit {
+  readonly valid: boolean;
+  readonly collisions: ReadonlyArray<{
+    readonly bundleA: string;
+    readonly bundleB: string;
+    readonly reason: string;
+    readonly horizontalDistance: number;
+    readonly verticalGap: number;
+  }>;
+}
+
+export function auditOverpassNetwork3DClearance(
+  routes: readonly OctilinearRoute[],
+): Overpass3DClearanceAudit {
+  const overSegs: Array<{ readonly bundleKey: string; readonly seg: OctilinearSegment; readonly width: number }> = [];
+  const groundSegs: Array<{ readonly bundleKey: string; readonly seg: OctilinearSegment }> = [];
+  const seenBundles = new Set<string>();
+
+  for (const r of routes) {
+    if (r.status === 'unresolved_capacity') continue;
+    if (seenBundles.has(r.bundleKey)) continue;
+    seenBundles.add(r.bundleKey);
+    for (const s of r.segments) {
+      if (s.elevation === 'overpass') {
+        overSegs.push({ bundleKey: r.bundleKey, seg: s, width: r.envelopeWidth });
+      } else {
+        groundSegs.push({ bundleKey: r.bundleKey, seg: s });
+      }
+    }
+  }
+
+  const collisions: Array<{
+    readonly bundleA: string;
+    readonly bundleB: string;
+    readonly reason: string;
+    readonly horizontalDistance: number;
+    readonly verticalGap: number;
+  }> = [];
+
+  for (let i = 0; i < overSegs.length; i++) {
+    const a = overSegs[i]!;
+    for (let j = i + 1; j < overSegs.length; j++) {
+      const b = overSegs[j]!;
+      if (a.bundleKey === b.bundleKey) continue;
+      const res = checkOverpassSegments3DClearance(a.seg, a.width, b.seg, b.width);
+      if (res.collides) {
+        collisions.push({
+          bundleA: a.bundleKey,
+          bundleB: b.bundleKey,
+          reason: `Overpass 3D clearance violation (d2D=${res.horizontalDistance.toFixed(3)}, vGap=${res.verticalGap.toFixed(3)})`,
+          horizontalDistance: res.horizontalDistance,
+          verticalGap: res.verticalGap,
+        });
+      }
+    }
+    if (a.seg.isRamp) {
+      for (const g of groundSegs) {
+        if (g.bundleKey === a.bundleKey) continue;
+        if (intersectSegmentsStrict(a.seg.p0, a.seg.p1, g.seg.p0, g.seg.p1, -1e-4)) {
+          collisions.push({
+            bundleA: a.bundleKey,
+            bundleB: g.bundleKey,
+            reason: 'Overpass ramp embankment intersects distinct ground road segment',
+            horizontalDistance: 0,
+            verticalGap: 0,
+          });
+        }
+      }
+    }
+  }
+
+  return { valid: collisions.length === 0, collisions };
+}
 
 export interface RawRoutedBundle {
   readonly bundleKey: string;
@@ -100,6 +279,21 @@ export function computeMinNonCrossingSeparation(
   return Number.isFinite(minDist) ? Number(minDist.toFixed(4)) : null;
 }
 
+export interface OverpassSpanClearanceObstacles {
+  readonly lowerOverpassSpans?: ReadonlyArray<{
+    readonly p0: Point2D;
+    readonly p1: Point2D;
+    readonly width: number;
+  }>;
+  readonly groundSegments?: ReadonlyArray<{
+    readonly bundleKey: string;
+    readonly p0: Point2D;
+    readonly p1: Point2D;
+  }>;
+  readonly ownBundleKey?: string;
+  readonly ownWidth?: number;
+}
+
 /**
  * Build elevation-aware segments for a route whose bundle has one or more overpass crossing intervals.
  */
@@ -107,8 +301,12 @@ export function buildSegmentsWithOverpassSpans(
   waypoints: readonly Point2D[],
   baseElevation: 'ground' | 'overpass',
   elevatedPoints: readonly Point2D[],
+  elevationLevel = 1,
+  clearanceObstacles?: OverpassSpanClearanceObstacles,
 ): OctilinearSegment[] {
   if (waypoints.length < 2) return [];
+
+  const levelRampLen = OVERPASS_RAMP_LENGTH + (Math.max(1, elevationLevel) - 1) * 0.4;
 
   // Full-route elevated (from router Pass 3 horizontal saturation): add entry/exit ramps on first/last long segment
   if (baseElevation === 'overpass') {
@@ -123,22 +321,40 @@ export function buildSegmentsWithOverpassSpans(
       const uy = (p1.y - p0.y) / len;
       const isFirst = i === 0;
       const isLast = i === waypoints.length - 2;
-      const rampLen = Math.min(OVERPASS_RAMP_LENGTH, len * (isFirst && isLast ? 0.25 : 0.4));
+      const rampLen = Math.min(levelRampLen, len * (isFirst && isLast ? 0.25 : 0.4));
 
       let cur = p0;
       if (isFirst && rampLen > 0.15) {
         const rampEnd = { x: p0.x + ux * rampLen, y: p0.y + uy * rampLen };
-        segs.push({ p0: cur, p1: rampEnd, axis, elevation: 'overpass', isRamp: true, rampFromY: 0, rampToY: 1 });
+        segs.push({
+          p0: cur,
+          p1: rampEnd,
+          axis,
+          elevation: 'overpass',
+          elevationLevel,
+          isRamp: true,
+          rampFromY: 0,
+          rampToY: 1,
+        });
         cur = rampEnd;
       }
       if (isLast && rampLen > 0.15) {
         const rampStart = { x: p1.x - ux * rampLen, y: p1.y - uy * rampLen };
         if (dist2D(cur, rampStart) > 1e-4) {
-          segs.push({ p0: cur, p1: rampStart, axis, elevation: 'overpass' });
+          segs.push({ p0: cur, p1: rampStart, axis, elevation: 'overpass', elevationLevel });
         }
-        segs.push({ p0: rampStart, p1, axis, elevation: 'overpass', isRamp: true, rampFromY: 1, rampToY: 0 });
+        segs.push({
+          p0: rampStart,
+          p1,
+          axis,
+          elevation: 'overpass',
+          elevationLevel,
+          isRamp: true,
+          rampFromY: 1,
+          rampToY: 0,
+        });
       } else if (dist2D(cur, p1) > 1e-4) {
-        segs.push({ p0: cur, p1, axis, elevation: 'overpass' });
+        segs.push({ p0: cur, p1, axis, elevation: 'overpass', elevationLevel });
       }
     }
     return segs;
@@ -154,6 +370,22 @@ export function buildSegmentsWithOverpassSpans(
     }
     return segs;
   }
+
+  const mergeIntervals = (intervals: Array<[number, number]>): Array<[number, number]> => {
+    if (intervals.length === 0) return [];
+    const sorted = [...intervals].sort((a, b) => a[0] - b[0]);
+    const out: Array<[number, number]> = [[sorted[0]![0], sorted[0]![1]]];
+    for (let k = 1; k < sorted.length; k++) {
+      const prev = out[out.length - 1]!;
+      const curr = sorted[k]!;
+      if (curr[0] <= prev[1] + levelRampLen * 2 + 0.25) {
+        prev[1] = Math.max(prev[1], curr[1]);
+      } else {
+        out.push([curr[0], curr[1]]);
+      }
+    }
+    return out;
+  };
 
   // Project each elevated crossing point onto its matching straight segment and split cleanly into
   // ground -> up-ramp -> elevated deck -> down-ramp -> ground
@@ -185,23 +417,88 @@ export function buildSegmentsWithOverpassSpans(
       continue;
     }
 
-    rawIntervals.sort((a, b) => a[0] - b[0]);
-    const merged: Array<[number, number]> = [rawIntervals[0]!];
-    for (let k = 1; k < rawIntervals.length; k++) {
-      const prev = merged[merged.length - 1]!;
-      const curr = rawIntervals[k]!;
-      if (curr[0] <= prev[1] + OVERPASS_RAMP_LENGTH * 2 + 0.25) {
-        prev[1] = Math.max(prev[1], curr[1]);
-      } else {
-        merged.push(curr);
+    let merged = mergeIntervals(rawIntervals);
+
+    // Ensure upper-level decks clear lower overpass envelopes so ramps never descend onto lower decks
+    if (clearanceObstacles?.lowerOverpassSpans?.length) {
+      const ownWidth = clearanceObstacles.ownWidth ?? 0.6;
+      const expanded = [...merged];
+      for (const lo of clearanceObstacles.lowerOverpassSpans) {
+        const hit = intersectSegmentsStrict(p0, p1, lo.p0, lo.p1, -1e-4);
+        if (!hit) continue;
+        const proj = hit.t * len;
+        const loLen = dist2D(lo.p0, lo.p1);
+        if (loLen <= 1e-5) continue;
+        const lox = (lo.p1.x - lo.p0.x) / loLen;
+        const loy = (lo.p1.y - lo.p0.y) / loLen;
+        const sinAngle = Math.abs(ux * loy - uy * lox);
+        const reqHoriz =
+          ownWidth / 2 +
+          OVERPASS_FASCIA_EXTRA_HALF_WIDTH +
+          lo.width / 2 +
+          OVERPASS_FASCIA_EXTRA_HALF_WIDTH +
+          OVERPASS_HORIZONTAL_CLEARANCE;
+        const projMargin = reqHoriz / Math.max(0.5, sinAngle) + 0.05;
+        const nearElevated = expanded.some(
+          ([a, b]) => proj >= a - levelRampLen - projMargin && proj <= b + levelRampLen + projMargin,
+        );
+        if (nearElevated) {
+          const d0 = Math.max(0.15, proj - projMargin);
+          const d1 = Math.min(len - 0.15, proj + projMargin);
+          if (d1 > d0 + 0.05) expanded.push([d0, d1]);
+        }
+      }
+      merged = mergeIntervals(expanded);
+    }
+
+    // Ensure ramps never cross a distinct ground road segment (expand deck over the ground crossing instead)
+    if (clearanceObstacles?.groundSegments?.length) {
+      const ptAtTmp = (d: number): Point2D => ({ x: p0.x + ux * d, y: p0.y + uy * d });
+      const maxPasses = clearanceObstacles.groundSegments.length + 1;
+      for (let pass = 0; pass < maxPasses; pass++) {
+        let changed = false;
+        let cursorTmp = 0;
+        for (let idx = 0; idx < merged.length; idx++) {
+          const [deckLo, deckHi] = merged[idx]!;
+          const rampUpStart = Math.max(cursorTmp, deckLo - levelRampLen);
+          const rampDownEnd = Math.min(len, deckHi + levelRampLen);
+          for (const gr of clearanceObstacles.groundSegments) {
+            if (gr.bundleKey === clearanceObstacles.ownBundleKey) continue;
+            if (deckLo > rampUpStart + 1e-4) {
+              const hitUp = intersectSegmentsStrict(ptAtTmp(rampUpStart), ptAtTmp(deckLo), gr.p0, gr.p1, -1e-4);
+              if (hitUp) {
+                const hitProj = rampUpStart + hitUp.t * (deckLo - rampUpStart);
+                const newLo = Math.max(0.15, hitProj - OVERPASS_DECK_MARGIN);
+                if (newLo < deckLo - 1e-4) {
+                  merged[idx]![0] = newLo;
+                  changed = true;
+                }
+              }
+            }
+            if (rampDownEnd > deckHi + 1e-4) {
+              const hitDn = intersectSegmentsStrict(ptAtTmp(deckHi), ptAtTmp(rampDownEnd), gr.p0, gr.p1, -1e-4);
+              if (hitDn) {
+                const hitProj = deckHi + hitDn.t * (rampDownEnd - deckHi);
+                const newHi = Math.min(len - 0.15, hitProj + OVERPASS_DECK_MARGIN);
+                if (newHi > deckHi + 1e-4) {
+                  merged[idx]![1] = newHi;
+                  changed = true;
+                }
+              }
+            }
+          }
+          cursorTmp = rampDownEnd;
+        }
+        if (!changed) break;
+        merged = mergeIntervals(merged);
       }
     }
 
     const ptAt = (d: number): Point2D => ({ x: p0.x + ux * d, y: p0.y + uy * d });
     let cursor = 0;
     for (const [deckLo, deckHi] of merged) {
-      const rampUpStart = Math.max(cursor, deckLo - OVERPASS_RAMP_LENGTH);
-      const rampDownEnd = Math.min(len, deckHi + OVERPASS_RAMP_LENGTH);
+      const rampUpStart = Math.max(cursor, deckLo - levelRampLen);
+      const rampDownEnd = Math.min(len, deckHi + levelRampLen);
 
       if (rampUpStart > cursor + 1e-4) {
         segs.push({ p0: ptAt(cursor), p1: ptAt(rampUpStart), axis, elevation: 'ground' });
@@ -212,18 +509,26 @@ export function buildSegmentsWithOverpassSpans(
           p1: ptAt(deckLo),
           axis,
           elevation: 'overpass',
+          elevationLevel,
           isRamp: true,
           rampFromY: 0,
           rampToY: 1,
         });
       }
-      segs.push({ p0: ptAt(deckLo), p1: ptAt(deckHi), axis, elevation: 'overpass' });
+      segs.push({
+        p0: ptAt(deckLo),
+        p1: ptAt(deckHi),
+        axis,
+        elevation: 'overpass',
+        elevationLevel,
+      });
       if (rampDownEnd > deckHi + 1e-4) {
         segs.push({
           p0: ptAt(deckHi),
           p1: ptAt(rampDownEnd),
           axis,
           elevation: 'overpass',
+          elevationLevel,
           isRamp: true,
           rampFromY: 1,
           rampToY: 0,
@@ -239,18 +544,32 @@ export function buildSegmentsWithOverpassSpans(
   return segs;
 }
 
+export interface ResolveCrossingZonesOptions {
+  readonly tryGroundDetour?: (
+    bundleKey: string,
+    zoneCenter: Point2D,
+    zoneRadius: number,
+    activeBundleKeys: ReadonlySet<string>,
+  ) => readonly Point2D[] | null;
+}
+
 /**
  * Detect exact geometric crossings across ground-layer bundles, cluster nearby intersections into
- * Crossing Zones, and resolve congested or >4-route clusters via deterministic overpass fallback.
+ * Crossing Zones, and resolve congested or >4-route clusters via deterministic 3D-clear overpass fallback.
  */
 export function resolveCrossingZones(
   bundles: readonly RawRoutedBundle[],
   routes: readonly OctilinearRoute[],
   envelope: RoadEnvelopeSpec,
+  options?: ResolveCrossingZonesOptions,
 ): {
   readonly crossingZones: readonly CrossingZone[];
   readonly updatedRoutes: readonly OctilinearRoute[];
   readonly pairwiseIntersectionCount: number;
+  readonly detourApplied?: {
+    readonly bundleKey: string;
+    readonly waypoints: readonly Point2D[];
+  };
 } {
   const groundSegments: IndexedSegment[] = [];
   const bundleByKey = new Map<string, RawRoutedBundle>();
@@ -372,21 +691,41 @@ export function resolveCrossingZones(
     clusters.push(cluster);
   }
 
-  // Pre-seed elevated spans with Pass 3 full-route overpasses so Crossing Zone elevation avoids 2D deck collisions
-  const existingElevatedSpans: Array<{ readonly bundleKey: string; readonly p0: Point2D; readonly p1: Point2D }> = [];
+  // Maintain exact per-bundle segment lists across all bundles so partially-elevated bundles
+  // preserve their ground sub-segments and never drift when finalized.
+  const currentSegmentsByBundle = new Map<string, OctilinearSegment[]>();
+  const existingOverpassSegments: Array<{
+    readonly bundleKey: string;
+    readonly seg: OctilinearSegment;
+    readonly width: number;
+    readonly level: number;
+  }> = [];
   for (const b of bundles) {
-    if (b.elevation !== 'overpass') continue;
-    for (let i = 0; i < b.waypoints.length - 1; i++) {
-      const p0 = b.waypoints[i]!;
-      const p1 = b.waypoints[i + 1]!;
-      if (dist2D(p0, p1) > 1e-5) {
-        existingElevatedSpans.push({ bundleKey: b.bundleKey, p0, p1 });
+    const segs = buildSegmentsWithOverpassSpans(
+      b.waypoints,
+      b.elevation,
+      [],
+      b.elevation === 'overpass' ? 1 : 1,
+    );
+    currentSegmentsByBundle.set(b.bundleKey, segs);
+    if (b.elevation === 'overpass') {
+      for (const s of segs) {
+        if (s.elevation === 'overpass') {
+          existingOverpassSegments.push({
+            bundleKey: b.bundleKey,
+            seg: s,
+            width: b.envelopeWidth,
+            level: s.elevationLevel ?? 1,
+          });
+        }
       }
     }
   }
 
-  // Track elevated crossing points per bundle (for overpass fallback) and crossingZoneIds per edge
+  // Track elevated crossing points, chosen elevation level, and unresolved bundles
   const elevatedPointsByBundle = new Map<string, Point2D[]>();
+  const elevationLevelByBundle = new Map<string, number>();
+  const unresolvedBundles = new Set<string>();
   const zoneIdsByBundle = new Map<string, Set<string>>();
   const crossingZones: CrossingZone[] = [];
 
@@ -438,32 +777,85 @@ export function resolveCrossingZones(
         ? `Cluster has ${allBundleKeys.length} crossing routes (> ${MAX_AT_GRADE_CROSSING_BUNDLES} at-grade cap); promoted overflow route(s) to overpass.`
         : `Cluster span (${maxSpan.toFixed(2)}u) exceeds compact at-grade limit (${MAX_AT_GRADE_CLUSTER_SPAN}u); promoted crossing route(s) to overpass.`;
 
-      // Geometry-only deterministic elevation selection:
-      // 1. Prefer candidates whose local elevated span does not collide in 2D with an existing overpass.
-      // 2. Prefer elevating outlier/parallel-shifted bundles that do not pass through the densest core.
-      // 3. Prefer bundles participating in more cluster intersection points, breaking ties by canonical bundleKey.
       const sortedPtsByDensity = [...cluster].sort(
         (a, b) => b.bundleKeys.length - a.bundleKeys.length || comparePoints(a.point, b.point),
       );
       const coreBundles = new Set(sortedPtsByDensity[0]?.bundleKeys ?? []);
 
-      const hasElevatedCollision = (bk: string): boolean => {
+      const buildCandidateObstacles = (bk: string, level: number): OverpassSpanClearanceObstacles => {
         const b = bundleByKey.get(bk);
-        if (!b) return false;
-        const pts = cluster.filter((pt) => pt.bundleKeys.includes(bk)).map((pt) => pt.point);
-        if (pts.length === 0) return false;
-        const segs = buildSegmentsWithOverpassSpans(b.waypoints, 'ground', pts).filter(
-          (s) => s.elevation === 'overpass',
-        );
-        for (const s of segs) {
-          for (const ex of existingElevatedSpans) {
-            if (ex.bundleKey === bk) continue;
-            if (segmentToSegmentDistance(s.p0, s.p1, ex.p0, ex.p1) < 0.45) {
-              return true;
+        const lowerOverpassSpans: Array<{ readonly p0: Point2D; readonly p1: Point2D; readonly width: number }> = [];
+        const activeGroundSegs: Array<{ readonly bundleKey: string; readonly p0: Point2D; readonly p1: Point2D }> = [];
+        for (const [otherBk, segs] of currentSegmentsByBundle) {
+          if (otherBk === bk || unresolvedBundles.has(otherBk)) continue;
+          const otherBundle = bundleByKey.get(otherBk);
+          const otherWidth = otherBundle?.envelopeWidth ?? envelope.totalWidth;
+          for (const s of segs) {
+            if (s.elevation === 'ground') {
+              activeGroundSegs.push({ bundleKey: otherBk, p0: s.p0, p1: s.p1 });
+            } else if ((s.elevationLevel ?? 1) < level) {
+              lowerOverpassSpans.push({ p0: s.p0, p1: s.p1, width: otherWidth });
             }
           }
         }
-        return false;
+        return {
+          lowerOverpassSpans,
+          groundSegments: activeGroundSegs,
+          ownBundleKey: bk,
+          ownWidth: b?.envelopeWidth ?? envelope.totalWidth,
+        };
+      };
+
+      const evaluateCandidateAtLevel = (
+        bk: string,
+        level: number,
+      ): { readonly clear: boolean; readonly allSegs: OctilinearSegment[]; readonly overpassSegs: OctilinearSegment[] } => {
+        const b = bundleByKey.get(bk);
+        if (!b) return { clear: false, allSegs: [], overpassSegs: [] };
+        const combinedPts = [
+          ...(elevatedPointsByBundle.get(bk) ?? []),
+          ...cluster.filter((pt) => pt.bundleKeys.includes(bk)).map((pt) => pt.point),
+        ];
+        if (combinedPts.length === 0) return { clear: false, allSegs: [], overpassSegs: [] };
+        const obstacles = buildCandidateObstacles(bk, level);
+        const allSegs = buildSegmentsWithOverpassSpans(
+          b.waypoints,
+          'ground',
+          combinedPts,
+          level,
+          obstacles,
+        );
+        const overpassSegs = allSegs.filter((s) => s.elevation === 'overpass');
+        if (overpassSegs.length === 0) return { clear: false, allSegs, overpassSegs: [] };
+
+        for (const s of overpassSegs) {
+          for (const ex of existingOverpassSegments) {
+            if (ex.bundleKey === bk) continue;
+            if (checkOverpassSegments3DClearance(s, b.envelopeWidth, ex.seg, ex.width).collides) {
+              return { clear: false, allSegs, overpassSegs };
+            }
+          }
+          if (s.isRamp && obstacles.groundSegments) {
+            for (const g of obstacles.groundSegments) {
+              if (g.bundleKey === bk) continue;
+              if (intersectSegmentsStrict(s.p0, s.p1, g.p0, g.p1, -1e-4)) {
+                return { clear: false, allSegs, overpassSegs };
+              }
+            }
+          }
+        }
+        return { clear: true, allSegs, overpassSegs };
+      };
+
+      const findMinClearLevel = (
+        bk: string,
+      ): { readonly level: number | null; readonly allSegs: OctilinearSegment[]; readonly overpassSegs: OctilinearSegment[] } => {
+        const minAllowed = elevationLevelByBundle.get(bk) ?? 1;
+        for (let lvl = minAllowed; lvl <= MAX_OVERPASS_LEVELS; lvl++) {
+          const res = evaluateCandidateAtLevel(bk, lvl);
+          if (res.clear) return { level: lvl, allSegs: res.allSegs, overpassSegs: res.overpassSegs };
+        }
+        return { level: null, allSegs: [], overpassSegs: [] };
       };
 
       const countRemainingSpan = (): number => {
@@ -489,10 +881,44 @@ export function resolveCrossingZones(
         remainingBundles.size > MAX_AT_GRADE_CROSSING_BUNDLES ||
         countRemainingSpan() > MAX_AT_GRADE_CLUSTER_SPAN
       ) {
-        const candidates = [...remainingBundles].sort((a, b) => {
-          const aColl = hasElevatedCollision(a) ? 1 : 0;
-          const bColl = hasElevatedCollision(b) ? 1 : 0;
-          if (aColl !== bColl) return aColl - bColl;
+        const activeList = [...remainingBundles];
+        const levelInfo = new Map<
+          string,
+          { readonly level: number | null; readonly allSegs: OctilinearSegment[]; readonly overpassSegs: OctilinearSegment[] }
+        >();
+        for (const bk of activeList) {
+          levelInfo.set(bk, findMinClearLevel(bk));
+        }
+
+        // Hierarchy Step 1: If no candidate clears at Level 1, try a clean bounded ground-level detour first
+        const hasLevel1Candidate = activeList.some((bk) => levelInfo.get(bk)?.level === 1);
+        if (!hasLevel1Candidate && options?.tryGroundDetour) {
+          const detourOrder = [...activeList].sort((a, b) => {
+            const aInCore = coreBundles.has(a) ? 1 : 0;
+            const bInCore = coreBundles.has(b) ? 1 : 0;
+            if (aInCore !== bInCore) return aInCore - bInCore;
+            const aPts = cluster.filter((pt) => pt.bundleKeys.includes(a)).length;
+            const bPts = cluster.filter((pt) => pt.bundleKeys.includes(b)).length;
+            if (aPts !== bPts) return bPts - aPts;
+            return a < b ? -1 : a > b ? 1 : 0;
+          });
+          for (const bk of detourOrder) {
+            const detourWaypoints = options.tryGroundDetour(bk, center, radius, remainingBundles);
+            if (detourWaypoints) {
+              return {
+                crossingZones: [],
+                updatedRoutes: routes,
+                pairwiseIntersectionCount: rawIntersections.length,
+                detourApplied: { bundleKey: bk, waypoints: detourWaypoints },
+              };
+            }
+          }
+        }
+
+        const candidates = [...activeList].sort((a, b) => {
+          const aLvl = levelInfo.get(a)?.level ?? Number.POSITIVE_INFINITY;
+          const bLvl = levelInfo.get(b)?.level ?? Number.POSITIVE_INFINITY;
+          if (aLvl !== bLvl) return aLvl - bLvl;
           const aInCore = coreBundles.has(a) ? 1 : 0;
           const bInCore = coreBundles.has(b) ? 1 : 0;
           if (aInCore !== bInCore) return aInCore - bInCore; // Elevate non-core shifted tracks first
@@ -504,8 +930,17 @@ export function resolveCrossingZones(
 
         const pick = candidates[0];
         if (!pick) break;
+        const pickedInfo = levelInfo.get(pick)!;
         remainingBundles.delete(pick);
+
+        if (pickedInfo.level === null) {
+          unresolvedBundles.add(pick);
+          continue;
+        }
+
         elevatedBundles.add(pick);
+        elevationLevelByBundle.set(pick, pickedInfo.level);
+        currentSegmentsByBundle.set(pick, pickedInfo.allSegs);
 
         const list = elevatedPointsByBundle.get(pick) ?? [];
         for (const pt of cluster) {
@@ -515,13 +950,21 @@ export function resolveCrossingZones(
         }
         elevatedPointsByBundle.set(pick, list);
 
+        // Replace any prior overpass segments for `pick` with the updated level-aware segments
+        for (let k = existingOverpassSegments.length - 1; k >= 0; k--) {
+          if (existingOverpassSegments[k]!.bundleKey === pick) {
+            existingOverpassSegments.splice(k, 1);
+          }
+        }
         const pickedBundle = bundleByKey.get(pick);
         if (pickedBundle) {
-          const segs = buildSegmentsWithOverpassSpans(pickedBundle.waypoints, 'ground', list).filter(
-            (s) => s.elevation === 'overpass',
-          );
-          for (const s of segs) {
-            existingElevatedSpans.push({ bundleKey: pick, p0: s.p0, p1: s.p1 });
+          for (const s of pickedInfo.overpassSegs) {
+            existingOverpassSegments.push({
+              bundleKey: pick,
+              seg: s,
+              width: pickedBundle.envelopeWidth,
+              level: pickedInfo.level,
+            });
           }
         }
       }
@@ -573,6 +1016,16 @@ export function resolveCrossingZones(
 
   const updatedRoutes = routes.map((route) => {
     const zIds = [...(zoneIdsByBundle.get(route.bundleKey) ?? [])].sort();
+    if (unresolvedBundles.has(route.bundleKey)) {
+      return {
+        ...route,
+        status: 'unresolved_capacity' as const,
+        statusReason:
+          'Overpass 3D structural clearance exhausted across levels 1-2; logical edge preserved.',
+        crossingZoneIds: zIds,
+      };
+    }
+
     const elevPts = elevatedPointsByBundle.get(route.bundleKey) ?? [];
     if (elevPts.length === 0) {
       return zIds.length > 0 ? { ...route, crossingZoneIds: zIds } : route;
@@ -588,7 +1041,26 @@ export function resolveCrossingZones(
       }
     }
 
-    const segments = buildSegmentsWithOverpassSpans(route.waypoints, 'ground', dedupElev);
+    const level = elevationLevelByBundle.get(route.bundleKey) ?? 1;
+    const bundle = bundleByKey.get(route.bundleKey);
+    const verifiedSegs = currentSegmentsByBundle.get(route.bundleKey);
+    let segments: OctilinearSegment[];
+    if (verifiedSegs && bundle && bundle.waypoints.length > 0 && route.waypoints.length > 0) {
+      const sameDir =
+        dist2D(route.waypoints[0]!, bundle.waypoints[0]!) < 1e-4 &&
+        dist2D(route.waypoints[route.waypoints.length - 1]!, bundle.waypoints[bundle.waypoints.length - 1]!) < 1e-4;
+      segments = sameDir
+        ? verifiedSegs
+        : [...verifiedSegs].reverse().map((s) => ({
+            ...s,
+            p0: s.p1,
+            p1: s.p0,
+            rampFromY: s.isRamp ? s.rampToY : s.rampFromY,
+            rampToY: s.isRamp ? s.rampFromY : s.rampToY,
+          }));
+    } else {
+      segments = buildSegmentsWithOverpassSpans(route.waypoints, 'ground', dedupElev, level);
+    }
     const nextStatus =
       route.status === 'unresolved_capacity' ? ('unresolved_capacity' as const) : ('grade_separated' as const);
     return {
@@ -597,7 +1069,7 @@ export function resolveCrossingZones(
       statusReason:
         route.status === 'unresolved_capacity'
           ? route.statusReason
-          : 'Promoted to explicit overpass deck at congested Crossing Zone.',
+          : `Promoted to explicit Level-${level} overpass deck at congested Crossing Zone.`,
       segments,
       crossingZoneIds: zIds,
     };

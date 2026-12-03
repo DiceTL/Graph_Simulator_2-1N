@@ -9,7 +9,9 @@ import {
 } from '../../../src/core/graph/index.ts';
 import {
   computeExperimentalOctilinearNetwork,
+  getOverpassDeckCenterY,
   getPrototypeFixture,
+  OVERPASS_DECK_THICK,
   PROTOTYPE_FIXTURES,
   type BoardPreset,
   type LabelStrategy,
@@ -24,7 +26,11 @@ import {
 import {
   createExperimentalHighlightGroup,
   createExperimentalOctilinearSceneGroup,
+  EXP_Y_ASPHALT,
+  EXP_Y_CURB,
+  EXP_Y_MARKING,
   EXP_Y_OVERPASS_DECK,
+  EXP_Y_OVERPASS_SHADOW,
 } from '../../../src/prototypes/octilinear/renderer/prototypeScene.ts';
 
 describe('T1.3c Experimental Renderer, Canonical Labels & Disposal', () => {
@@ -305,6 +311,152 @@ describe('T1.3c Experimental Renderer, Canonical Labels & Disposal', () => {
       expect(elevatedDeckMeshes, `${fid} elevated deck meshes`).toBeGreaterThan(0);
       expect(rampMeshes, `${fid} ramp meshes`).toBeGreaterThanOrEqual(2);
       disposeRoadGroup(built.group);
+    }
+  });
+
+  it('renders non-colliding Level-1 and Level-2 overpass decks and parapets in 3D with clean disposal', () => {
+    let g = createEmptyGraph({ directed: false, weighted: true, neighborOrder: 'creation' });
+    const coords = [
+      { x: -6, y: 0 },
+      { x: 6, y: 0 },
+      { x: -11, y: -5 },
+      { x: 11, y: 5 },
+      { x: 0, y: -6 },
+      { x: 0, y: 6 },
+      { x: 6, y: -6 },
+      { x: -6, y: 6 },
+      { x: -6, y: -6 },
+      { x: 6, y: 6 },
+      { x: -11, y: 5 },
+      { x: 11, y: -5 },
+    ];
+    const ids: string[] = [];
+    for (const pos of coords) {
+      const res = addVertex(g, { position: pos, buildingStyleId: 'cottage_terracotta', orientation: 0 });
+      if (!res.ok) throw new Error(res.message);
+      g = res.graph;
+      ids.push(res.value.id);
+    }
+    for (const [u, v] of [
+      [0, 1],
+      [2, 3],
+      [4, 5],
+      [6, 7],
+      [8, 9],
+      [10, 11],
+    ] as const) {
+      const res = addEdge(g, { sourceId: ids[u]!, targetId: ids[v]!, weight: 3 });
+      if (!res.ok) throw new Error(res.message);
+      g = res.graph;
+    }
+
+    const res = computeExperimentalOctilinearNetwork(g, { envelope: 'W3', board: 'B3' });
+    const built = createExperimentalOctilinearSceneGroup(g, res, 'L2');
+    built.group.updateMatrixWorld(true);
+
+    const level1Decks: THREE.Box3[] = [];
+    const level2Decks: THREE.Box3[] = [];
+    built.group.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj.userData?.selectableKind === 'overpass_deck') {
+        const box = new THREE.Box3().setFromObject(obj);
+        if (obj.userData?.elevationLevel === 2) {
+          expect(obj.position.y).toBeGreaterThanOrEqual(getOverpassDeckCenterY(2) - OVERPASS_DECK_THICK);
+          level2Decks.push(box);
+        } else {
+          level1Decks.push(box);
+        }
+      }
+    });
+
+    expect(level1Decks.length).toBeGreaterThan(0);
+    expect(level2Decks.length).toBeGreaterThan(0);
+    for (const b1 of level1Decks) {
+      for (const b2 of level2Decks) {
+        expect(b1.intersectsBox(b2)).toBe(false);
+      }
+    }
+    disposeRoadGroup(built.group);
+  });
+
+  it('keeps under-bridge shadows soft, below ground markings, and non-overlapping across single and multi-overpass scenes', () => {
+    // 1. Single overpass (cross4): shadow present, soft, and strictly below EXP_Y_MARKING
+    const g4 = getPrototypeFixture('cross4').build({ board: 'B3' });
+    const res4 = computeExperimentalOctilinearNetwork(g4, { envelope: 'W3', board: 'B3' });
+    const built4 = createExperimentalOctilinearSceneGroup(g4, res4, 'L2');
+
+    const shadows4: THREE.Mesh[] = [];
+    built4.group.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj.name.startsWith('exp_overpass_shadow_')) {
+        shadows4.push(obj);
+      }
+    });
+    expect(shadows4.length).toBeGreaterThan(0);
+    expect(EXP_Y_ASPHALT).toBeLessThan(EXP_Y_OVERPASS_SHADOW);
+    expect(EXP_Y_OVERPASS_SHADOW).toBeLessThan(EXP_Y_MARKING);
+    expect(EXP_Y_MARKING).toBeLessThan(EXP_Y_CURB);
+    for (const s of shadows4) {
+      expect(s.position.y).toBeCloseTo(EXP_Y_OVERPASS_SHADOW, 5);
+      const mat = s.material as THREE.MeshBasicMaterial;
+      expect(mat.opacity).toBeGreaterThan(0.05);
+      expect(mat.opacity).toBeLessThanOrEqual(0.16);
+    }
+    disposeRoadGroup(built4.group);
+
+    // 2. Multi-overpass: verify shadow bands never stack overlapping footprints
+    const gcf = getPrototypeFixture('congested_fallback').build({ board: 'B3' });
+    const resCf = computeExperimentalOctilinearNetwork(gcf, { envelope: 'W3', board: 'B3' });
+    const builtCf = createExperimentalOctilinearSceneGroup(gcf, resCf, 'L2');
+    builtCf.group.updateMatrixWorld(true);
+    const shadowsCf: THREE.Mesh[] = [];
+    builtCf.group.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj.name.startsWith('exp_overpass_shadow_')) {
+        shadowsCf.push(obj);
+      }
+    });
+    expect(shadowsCf.length).toBeGreaterThan(0);
+    for (let i = 0; i < shadowsCf.length; i++) {
+      const bi = new THREE.Box3().setFromObject(shadowsCf[i]!);
+      for (let j = i + 1; j < shadowsCf.length; j++) {
+        const bj = new THREE.Box3().setFromObject(shadowsCf[j]!);
+        // Shrink slightly to allow exact boundary touching after clipping
+        bi.expandByScalar(-0.04);
+        bj.expandByScalar(-0.04);
+        if (!bi.isEmpty() && !bj.isEmpty()) {
+          expect(bi.intersectsBox(bj)).toBe(false);
+        }
+      }
+    }
+    disposeRoadGroup(builtCf.group);
+  });
+
+  it('places L2 plaques with zero overlaps and zero unplaced edges across W3/B3 and W2/B3 key fixtures', () => {
+    for (const env of ['W3', 'W2'] as const) {
+      for (const id of [
+        'narrow_corridor_stress',
+        'town12',
+        'k6',
+        'star_k1_12',
+        'congested_fallback',
+        'k33',
+        'k5',
+        'star_k1_9',
+      ] as const) {
+        const graph = getPrototypeFixture(id).build({ board: 'B3' });
+        const res = computeExperimentalOctilinearNetwork(graph, { envelope: env, board: 'B3' });
+        const plan = computeExperimentalLabelPlacements(graph, res, 'L2');
+        expect(plan.unplacedEdgeIds, `${env}/B3 ${id} unplaced`).toEqual([]);
+        expect(plan.signposts.length, `${env}/B3 ${id} count`).toBe(graph.edges.length);
+
+        const boxes = plan.signposts.map((s) => {
+          const ext = plaqueHalfExtents(s.plaqueWidth);
+          return { x: s.x, z: s.z, hx: ext.hx, hz: ext.hz };
+        });
+        for (let i = 0; i < boxes.length; i++) {
+          for (let j = i + 1; j < boxes.length; j++) {
+            expect(plaquesOverlap(boxes[i]!, boxes[j]!), `${env}/B3 ${id} plaque overlap`).toBe(false);
+          }
+        }
+      }
     }
   });
 });
