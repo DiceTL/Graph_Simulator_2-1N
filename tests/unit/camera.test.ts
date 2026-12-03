@@ -92,4 +92,53 @@ describe('T1.2 FixedDioramaCameraController (ADR-002)', () => {
     controller.reset(true);
     expect(controller.activeCamera.quaternion.angleTo(initialQuat)).toBeCloseTo(0, 6);
   });
+
+  it('keeps orthographic frustum synchronized with active FOV across setAspect() resizes', () => {
+    const controller = new FixedDioramaCameraController(16 / 9, 'orthographic');
+    const baseDist = Math.hypot(
+      FIXED_CAMERA_RIG.offsetX,
+      FIXED_CAMERA_RIG.offsetY,
+      FIXED_CAMERA_RIG.offsetZ,
+    );
+
+    const fovs = [18, 30, 45, 60];
+    const aspects = [4 / 3, 1440 / 900, 16 / 9, 21 / 9];
+
+    for (const fov of fovs) {
+      controller.setFovDeg(fov);
+      const expectedHalfH = baseDist * Math.tan(THREE.MathUtils.degToRad(fov / 2));
+      for (const aspect of aspects) {
+        controller.setAspect(aspect);
+        const ortho = controller.activeCamera as THREE.OrthographicCamera;
+        expect(ortho.top).toBeCloseTo(expectedHalfH, 5);
+        expect(ortho.bottom).toBeCloseTo(-expectedHalfH, 5);
+        expect(ortho.right).toBeCloseTo(expectedHalfH * aspect, 5);
+        expect(ortho.left).toBeCloseTo(-expectedHalfH * aspect, 5);
+      }
+    }
+
+    controller.reset(true);
+    const defaultHalfH =
+      baseDist * Math.tan(THREE.MathUtils.degToRad(FIXED_CAMERA_RIG.perspectiveFovDeg / 2));
+    const orthoAfterReset = controller.activeCamera as THREE.OrthographicCamera;
+    expect(orthoAfterReset.top).toBeCloseTo(defaultHalfH, 5);
+  });
+
+  it('scales panByPixels() ground-plane speed with active FOV rather than static 30-degree default', () => {
+    const narrow = new FixedDioramaCameraController(16 / 9, 'orthographic');
+    const wide = new FixedDioramaCameraController(16 / 9, 'orthographic');
+    narrow.setPan(0, 0, true);
+    wide.setPan(0, 0, true);
+    narrow.setFovDeg(20);
+    wide.setFovDeg(50);
+
+    narrow.panByPixels(-100, 0, 900, true);
+    wide.panByPixels(-100, 0, 900, true);
+
+    const expectedRatio =
+      Math.tan(THREE.MathUtils.degToRad(50 / 2)) / Math.tan(THREE.MathUtils.degToRad(20 / 2));
+    const narrowDist = Math.hypot(narrow.getCurrentState().panX, narrow.getCurrentState().panY);
+    const wideDist = Math.hypot(wide.getCurrentState().panX, wide.getCurrentState().panY);
+    expect(wideDist / narrowDist).toBeCloseTo(expectedRatio, 4);
+  });
 });

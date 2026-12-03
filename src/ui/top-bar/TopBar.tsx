@@ -60,9 +60,11 @@ export function TopBar() {
   const canUndo = useGraphStore((s) => s.undoStack.length > 0);
   const canRedo = useGraphStore((s) => s.redoStack.length > 0);
   const showGrid = useGraphStore((s) => s.showGrid);
+  const cameraProjection = useGraphStore((s) => s.cameraProjection);
   const undo = useGraphStore((s) => s.undo);
   const redo = useGraphStore((s) => s.redo);
   const toggleGrid = useGraphStore((s) => s.toggleGrid);
+  const setCameraProjection = useGraphStore((s) => s.setCameraProjection);
   const requestCameraReset = useGraphStore((s) => s.requestCameraReset);
 
   const [helpOpen, setHelpOpen] = useState(false);
@@ -133,6 +135,23 @@ export function TopBar() {
           aria-label="Toggle Grid"
         >
           Grid
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            setCameraProjection(cameraProjection === 'perspective' ? 'orthographic' : 'perspective')
+          }
+          aria-pressed={cameraProjection === 'orthographic'}
+          style={{
+            ...btnStyle,
+            background: cameraProjection === 'orthographic' ? 'var(--ui-accent-active)' : '#fff',
+            borderColor:
+              cameraProjection === 'orthographic' ? 'var(--ui-accent-stroke)' : 'var(--ui-border)',
+          }}
+          title="Switch between Perspective and Orthographic projection (ADR-002)"
+          aria-label="Toggle Perspective or Orthographic Camera"
+        >
+          {cameraProjection === 'orthographic' ? 'Ortho' : 'Persp'}
         </button>
         <button
           type="button"
