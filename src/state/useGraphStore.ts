@@ -3,9 +3,16 @@ import {
   addEdge,
   addVertex,
   createEmptyGraph,
+  moveAndRotateVertex,
   pickNextBuildingStyleId,
+  removeEdge,
   removeVertex,
+  renameVertex,
+  reverseEdge,
+  rotateVertex,
   STARTER_BUILDING_STYLE_IDS,
+  updateEdgeWeight,
+  updateVertexStyle,
   type BuildingOrientation,
   type GraphData,
   type Point2D,
@@ -13,7 +20,12 @@ import {
 import {
   BUILDING_HALF_FOOTPRINT,
   collectOccupiedRoadCells,
+  computeMovePreviewRoutes,
   findNextAvailablePlacementSlotForGraph,
+  snapPointToGrid,
+  stepDiscreteOrientation,
+  validateBuildingPlacement,
+  type PlacementPreviewState,
 } from '../core/routing/index.ts';
 import {
   DEFAULT_CAMERA_STATE,
@@ -26,6 +38,16 @@ import {
   PROTOTYPE_SPECIMENS,
   type OrientationPrototypeOverlays,
 } from '../renderer/orientationPrototype.ts';
+
+export type EditorTool = 'select' | 'place' | 'road' | 'erase' | 'edit';
+export type ToolboxSection = 'build' | 'algorithms' | 'world';
+
+interface HistorySnapshot {
+  readonly graph: GraphData;
+  readonly lastAssignedStyleId: string | null;
+}
+
+const MAX_UNDO_HISTORY = 100;
 
 /**
  * Curated 6-building starter town showcasing all 6 locked starter building styles
@@ -199,9 +221,26 @@ function buildFixtureGraph(fixture: string | null): GraphData {
   return createStarterGraph();
 }
 
-interface GraphStoreState {
+function pushUndo(
+  stack: readonly HistorySnapshot[],
+  graph: GraphData,
+  lastAssignedStyleId: string | null,
+): readonly HistorySnapshot[] {
+  const next = [...stack, { graph, lastAssignedStyleId }];
+  return next.length > MAX_UNDO_HISTORY ? next.slice(next.length - MAX_UNDO_HISTORY) : next;
+}
+
+export interface GraphStoreState {
   graph: GraphData;
+  projectName: string;
   showGrid: boolean;
+  activeTool: EditorTool;
+  toolboxOpen: boolean;
+  toolboxSection: ToolboxSection;
+  roadSourceVertexId: string | null;
+  placementPreview: PlacementPreviewState | null;
+  undoStack: readonly HistorySnapshot[];
+  redoStack: readonly HistorySnapshot[];
   cameraProjection: CameraProjectionMode;
   cameraFovDeg: number;
   cameraSnapshot: CameraCalibrationSnapshot;
@@ -226,13 +265,51 @@ interface GraphStoreState {
   hoveredEdgeId: string | null;
   coLocatedEdgeIds: readonly string[];
   hoveredTileEdgeIds: readonly string[];
-  addBuilding: (position: Point2D, buildingStyleId?: string) => void;
-  connectBuildings: (sourceId: string, targetId: string, weight?: number) => void;
+
+  // Editor & UI actions
+  setProjectName: (name: string) => void;
+  setActiveTool: (tool: EditorTool) => void;
+  setToolboxOpen: (open: boolean) => void;
+  toggleToolbox: () => void;
+  openToolboxSection: (section: ToolboxSection) => void;
+  clearError: () => void;
+  cancelActiveMode: () => void;
+
+  // Holographic placement & move preview actions
+  updatePlacementPreviewPosition: (worldPoint: Point2D) => void;
+  startMovePreview: (vertexId: string) => void;
+  rotateActivePreviewOrSelection: (deltaSteps: -1 | 1) => void;
+  confirmPlacementPreview: () => boolean;
+  cancelPlacementPreview: () => void;
+
+  // Build Road tool helper
+  handleRoadToolVertexClick: (vertexId: string) => void;
+  startConnectFromVertex: (vertexId: string) => void;
+
+  // Committed graph mutations (all undoable)
+  addBuilding: (position: Point2D, buildingStyleId?: string, orientation?: BuildingOrientation) => void;
+  connectBuildings: (sourceId: string, targetId: string, weight?: number) => boolean;
   removeBuilding: (vertexId: string) => void;
+  removeRoad: (edgeId: string) => void;
+  renameBuilding: (vertexId: string, newLabel: string) => boolean;
+  rotateBuilding: (vertexId: string, deltaSteps: -1 | 1) => boolean;
+  changeBuildingStyle: (vertexId: string, buildingStyleId: string) => boolean;
+  editEdgeWeight: (edgeId: string, weight: number) => boolean;
+  reverseSelectedEdge: (edgeId: string) => boolean;
+  addReciprocalEdge: (edgeId: string) => boolean;
+  clearWorld: () => void;
+
+  // Undo / Redo
+  undo: () => void;
+  redo: () => void;
+
+  // Selection & hover
   selectVertex: (vertexId: string | null) => void;
   selectEdge: (edgeId: string | null, coLocatedEdgeIds?: readonly string[]) => void;
   setHoveredEdge: (edgeId: string | null, coLocatedEdgeIds?: readonly string[]) => void;
   clearSelection: () => void;
+
+  // View & camera
   toggleGrid: () => void;
   toggleDirected: () => void;
   setShowGrid: (visible: boolean) => void;
@@ -255,9 +332,6 @@ interface GraphStoreState {
   resetStarterTown: () => void;
 }
 
-const initialGraph = createStarterGraph();
-const initialLastStyle =
-  initialGraph.vertices[initialGraph.vertices.length - 1]?.buildingStyleId ?? null;
 const initialDistance = Math.hypot(
   FIXED_CAMERA_RIG.offsetX,
   FIXED_CAMERA_RIG.offsetY,
@@ -365,10 +439,40 @@ function readInitialUrlParams(): {
 }
 
 const initialProto = readInitialUrlParams();
+const initialLastStyle =
+  initialProto.initialGraph.vertices[initialProto.initialGraph.vertices.length - 1]?.buildingStyleId ?? null;
 
-export const useGraphStore = create<GraphStoreState>((set) => ({
+function createPlacePreview(
+  graph: GraphData,
+  lastAssignedStyleId: string | null,
+  position: Point2D,
+  orientation: BuildingOrientation = 0,
+): PlacementPreviewState {
+  const snapped = snapPointToGrid(position);
+  const styleId = pickNextBuildingStyleId(lastAssignedStyleId, STARTER_BUILDING_STYLE_IDS);
+  const validation = validateBuildingPlacement(graph, snapped, orientation);
+  return {
+    mode: 'place',
+    movingVertexId: null,
+    buildingStyleId: styleId,
+    snappedPosition: snapped,
+    orientation,
+    validation,
+    previewRoutes: [],
+  };
+}
+
+export const useGraphStore = create<GraphStoreState>((set, get) => ({
   graph: initialProto.initialGraph,
+  projectName: 'My Graph',
   showGrid: initialProto.showGrid,
+  activeTool: 'select',
+  toolboxOpen: false,
+  toolboxSection: 'build',
+  roadSourceVertexId: null,
+  placementPreview: null,
+  undoStack: [],
+  redoStack: [],
   cameraProjection: initialProto.cameraProjection,
   cameraFovDeg: FIXED_CAMERA_RIG.perspectiveFovDeg,
   cameraSnapshot: initialCameraSnapshot,
@@ -387,13 +491,293 @@ export const useGraphStore = create<GraphStoreState>((set) => ({
   coLocatedEdgeIds: [],
   hoveredTileEdgeIds: [],
 
-  addBuilding: (position, buildingStyleId) =>
+  setProjectName: (name) => set({ projectName: name }),
+
+  setActiveTool: (tool) =>
+    set((state) => {
+      if (tool === 'place') {
+        const defaultPos = findNextAvailablePlacementSlotForGraph(state.graph) ?? { x: 0, y: 0 };
+        const prevOrientation =
+          state.placementPreview?.mode === 'place' ? state.placementPreview.orientation : 0;
+        return {
+          activeTool: 'place',
+          roadSourceVertexId: null,
+          selectedVertexId: null,
+          selectedEdgeId: null,
+          coLocatedEdgeIds: [],
+          lastError: null,
+          placementPreview: createPlacePreview(
+            state.graph,
+            state.lastAssignedStyleId,
+            defaultPos,
+            prevOrientation,
+          ),
+        };
+      }
+      return {
+        activeTool: tool,
+        roadSourceVertexId: null,
+        placementPreview: null,
+        lastError: null,
+      };
+    }),
+
+  setToolboxOpen: (open) => set({ toolboxOpen: open }),
+  toggleToolbox: () => set((state) => ({ toolboxOpen: !state.toolboxOpen })),
+  openToolboxSection: (section) => set({ toolboxOpen: true, toolboxSection: section }),
+  clearError: () => set({ lastError: null }),
+
+  cancelActiveMode: () =>
+    set((state) => {
+      if (state.placementPreview?.mode === 'move') {
+        return { placementPreview: null, lastError: null };
+      }
+      if (state.placementPreview?.mode === 'place' || state.activeTool !== 'select') {
+        return {
+          activeTool: 'select',
+          placementPreview: null,
+          roadSourceVertexId: null,
+          lastError: null,
+        };
+      }
+      if (state.selectedVertexId || state.selectedEdgeId) {
+        return {
+          selectedVertexId: null,
+          selectedEdgeId: null,
+          coLocatedEdgeIds: [],
+          lastError: null,
+        };
+      }
+      if (state.toolboxOpen) {
+        return { toolboxOpen: false };
+      }
+      return state;
+    }),
+
+  updatePlacementPreviewPosition: (worldPoint) =>
+    set((state) => {
+      const preview = state.placementPreview;
+      if (!preview || preview.mode === 'none') return state;
+      const snapped = snapPointToGrid(worldPoint);
+      if (
+        snapped.x === preview.snappedPosition.x &&
+        snapped.y === preview.snappedPosition.y
+      ) {
+        return state;
+      }
+
+      const validation = validateBuildingPlacement(state.graph, snapped, preview.orientation, {
+        ignoreVertexId: preview.movingVertexId,
+      });
+      const previewRoutes =
+        preview.mode === 'move' && preview.movingVertexId
+          ? computeMovePreviewRoutes(
+              state.graph,
+              preview.movingVertexId,
+              snapped,
+              preview.orientation,
+            )
+          : [];
+
+      return {
+        placementPreview: {
+          ...preview,
+          snappedPosition: snapped,
+          validation,
+          previewRoutes,
+        },
+      };
+    }),
+
+  startMovePreview: (vertexId) =>
+    set((state) => {
+      const vertex = state.graph.vertices.find((v) => v.id === vertexId);
+      if (!vertex) return state;
+      const snapped = snapPointToGrid(vertex.position);
+      const validation = validateBuildingPlacement(state.graph, snapped, vertex.orientation, {
+        ignoreVertexId: vertex.id,
+      });
+      const previewRoutes = computeMovePreviewRoutes(
+        state.graph,
+        vertex.id,
+        snapped,
+        vertex.orientation,
+      );
+      return {
+        activeTool: 'select',
+        selectedVertexId: vertex.id,
+        selectedEdgeId: null,
+        coLocatedEdgeIds: [],
+        roadSourceVertexId: null,
+        lastError: null,
+        placementPreview: {
+          mode: 'move',
+          movingVertexId: vertex.id,
+          buildingStyleId: vertex.buildingStyleId,
+          snappedPosition: snapped,
+          orientation: vertex.orientation,
+          validation,
+          previewRoutes,
+        },
+      };
+    }),
+
+  rotateActivePreviewOrSelection: (deltaSteps) => {
+    const state = get();
+    if (state.placementPreview && state.placementPreview.mode !== 'none') {
+      const preview = state.placementPreview;
+      const nextOrientation = stepDiscreteOrientation(preview.orientation, deltaSteps);
+      const validation = validateBuildingPlacement(
+        state.graph,
+        preview.snappedPosition,
+        nextOrientation,
+        { ignoreVertexId: preview.movingVertexId },
+      );
+      const previewRoutes =
+        preview.mode === 'move' && preview.movingVertexId
+          ? computeMovePreviewRoutes(
+              state.graph,
+              preview.movingVertexId,
+              preview.snappedPosition,
+              nextOrientation,
+            )
+          : [];
+      set({
+        placementPreview: {
+          ...preview,
+          orientation: nextOrientation,
+          validation,
+          previewRoutes,
+        },
+      });
+      return;
+    }
+
+    if (state.selectedVertexId) {
+      state.rotateBuilding(state.selectedVertexId, deltaSteps);
+    }
+  },
+
+  confirmPlacementPreview: () => {
+    const state = get();
+    const preview = state.placementPreview;
+    if (!preview || preview.mode === 'none') return false;
+
+    if (!preview.validation.valid) {
+      set({ lastError: preview.validation.message });
+      return false;
+    }
+
+    if (preview.mode === 'place') {
+      const res = addVertex(state.graph, {
+        position: preview.snappedPosition,
+        buildingStyleId: preview.buildingStyleId,
+        orientation: preview.orientation,
+      });
+      if (!res.ok) {
+        set({ lastError: res.message });
+        return false;
+      }
+      const nextStyle = pickNextBuildingStyleId(
+        res.value.buildingStyleId,
+        STARTER_BUILDING_STYLE_IDS,
+      );
+      const nextValidation = validateBuildingPlacement(
+        res.graph,
+        preview.snappedPosition,
+        preview.orientation,
+      );
+      set({
+        graph: res.graph,
+        undoStack: pushUndo(state.undoStack, state.graph, state.lastAssignedStyleId),
+        redoStack: [],
+        lastAssignedStyleId: res.value.buildingStyleId,
+        lastError: null,
+        placementPreview: {
+          ...preview,
+          buildingStyleId: nextStyle,
+          validation: nextValidation,
+        },
+      });
+      return true;
+    }
+
+    if (preview.mode === 'move' && preview.movingVertexId) {
+      const existing = state.graph.vertices.find((v) => v.id === preview.movingVertexId);
+      if (!existing) {
+        set({ placementPreview: null });
+        return false;
+      }
+      // No-op if dropped at identical position and orientation
+      if (
+        existing.position.x === preview.snappedPosition.x &&
+        existing.position.y === preview.snappedPosition.y &&
+        existing.orientation === preview.orientation
+      ) {
+        set({ placementPreview: null, lastError: null });
+        return true;
+      }
+      const res = moveAndRotateVertex(
+        state.graph,
+        preview.movingVertexId,
+        preview.snappedPosition,
+        preview.orientation,
+      );
+      if (!res.ok) {
+        set({ lastError: res.message });
+        return false;
+      }
+      set({
+        graph: res.graph,
+        undoStack: pushUndo(state.undoStack, state.graph, state.lastAssignedStyleId),
+        redoStack: [],
+        placementPreview: null,
+        lastError: null,
+      });
+      return true;
+    }
+
+    return false;
+  },
+
+  cancelPlacementPreview: () => set({ placementPreview: null, lastError: null }),
+
+  handleRoadToolVertexClick: (vertexId) => {
+    const state = get();
+    if (!state.roadSourceVertexId) {
+      set({ roadSourceVertexId: vertexId, selectedVertexId: vertexId, lastError: null });
+      return;
+    }
+    if (state.roadSourceVertexId === vertexId) {
+      set({
+        lastError: 'Self-loops are not permitted in simple graphs.',
+        roadSourceVertexId: null,
+      });
+      return;
+    }
+    const ok = state.connectBuildings(state.roadSourceVertexId, vertexId, 1);
+    if (ok) {
+      set({ roadSourceVertexId: null, selectedVertexId: null });
+    }
+  },
+
+  startConnectFromVertex: (vertexId) =>
+    set({
+      activeTool: 'road',
+      roadSourceVertexId: vertexId,
+      selectedVertexId: vertexId,
+      selectedEdgeId: null,
+      coLocatedEdgeIds: [],
+      placementPreview: null,
+      lastError: null,
+    }),
+
+  addBuilding: (position, buildingStyleId, orientation = 0) =>
     set((state) => {
       const style =
         buildingStyleId ??
         pickNextBuildingStyleId(state.lastAssignedStyleId, STARTER_BUILDING_STYLE_IDS);
 
-      // Prevent spawning a new building on top of an already-routed road tile.
       const occupiedRoadCells = collectOccupiedRoadCells(state.graph);
       const roadClearance = BUILDING_HALF_FOOTPRINT + 0.75;
       const overlapsRoad = occupiedRoadCells.some(
@@ -406,21 +790,36 @@ export const useGraphStore = create<GraphStoreState>((set) => ({
           ? (findNextAvailablePlacementSlotForGraph(state.graph) ?? position)
           : position;
 
-      const res = addVertex(state.graph, { position: resolvedPosition, buildingStyleId: style });
+      const res = addVertex(state.graph, {
+        position: resolvedPosition,
+        buildingStyleId: style,
+        orientation,
+      });
       if (!res.ok) return { lastError: res.message };
       return {
         graph: res.graph,
+        undoStack: pushUndo(state.undoStack, state.graph, state.lastAssignedStyleId),
+        redoStack: [],
         lastAssignedStyleId: res.value.buildingStyleId,
         lastError: null,
       };
     }),
 
-  connectBuildings: (sourceId, targetId, weight = 1) =>
-    set((state) => {
-      const res = addEdge(state.graph, { sourceId, targetId, weight });
-      if (!res.ok) return { lastError: res.message };
-      return { graph: res.graph, lastError: null };
-    }),
+  connectBuildings: (sourceId, targetId, weight = 1) => {
+    const state = get();
+    const res = addEdge(state.graph, { sourceId, targetId, weight });
+    if (!res.ok) {
+      set({ lastError: res.message });
+      return false;
+    }
+    set({
+      graph: res.graph,
+      undoStack: pushUndo(state.undoStack, state.graph, state.lastAssignedStyleId),
+      redoStack: [],
+      lastError: null,
+    });
+    return true;
+  },
 
   removeBuilding: (vertexId) =>
     set((state) => {
@@ -430,10 +829,199 @@ export const useGraphStore = create<GraphStoreState>((set) => ({
         state.selectedEdgeId !== null && res.graph.edges.some((e) => e.id === state.selectedEdgeId);
       return {
         graph: res.graph,
+        undoStack: pushUndo(state.undoStack, state.graph, state.lastAssignedStyleId),
+        redoStack: [],
         lastError: null,
         selectedVertexId: state.selectedVertexId === vertexId ? null : state.selectedVertexId,
         selectedEdgeId: stillHasSelectedEdge ? state.selectedEdgeId : null,
         coLocatedEdgeIds: stillHasSelectedEdge ? state.coLocatedEdgeIds : [],
+        roadSourceVertexId: state.roadSourceVertexId === vertexId ? null : state.roadSourceVertexId,
+        placementPreview:
+          state.placementPreview?.movingVertexId === vertexId ? null : state.placementPreview,
+      };
+    }),
+
+  removeRoad: (edgeId) =>
+    set((state) => {
+      const res = removeEdge(state.graph, edgeId);
+      if (!res.ok) return { lastError: res.message };
+      return {
+        graph: res.graph,
+        undoStack: pushUndo(state.undoStack, state.graph, state.lastAssignedStyleId),
+        redoStack: [],
+        lastError: null,
+        selectedEdgeId: state.selectedEdgeId === edgeId ? null : state.selectedEdgeId,
+        coLocatedEdgeIds: state.selectedEdgeId === edgeId ? [] : state.coLocatedEdgeIds,
+        hoveredEdgeId: state.hoveredEdgeId === edgeId ? null : state.hoveredEdgeId,
+      };
+    }),
+
+  renameBuilding: (vertexId, newLabel) => {
+    const state = get();
+    const res = renameVertex(state.graph, vertexId, newLabel);
+    if (!res.ok) {
+      set({ lastError: res.message });
+      return false;
+    }
+    set({
+      graph: res.graph,
+      undoStack: pushUndo(state.undoStack, state.graph, state.lastAssignedStyleId),
+      redoStack: [],
+      lastError: null,
+    });
+    return true;
+  },
+
+  rotateBuilding: (vertexId, deltaSteps) => {
+    const state = get();
+    const target = state.graph.vertices.find((v) => v.id === vertexId);
+    if (!target) return false;
+    const nextOrientation = stepDiscreteOrientation(target.orientation, deltaSteps);
+    const check = validateBuildingPlacement(state.graph, target.position, nextOrientation, {
+      ignoreVertexId: vertexId,
+    });
+    if (!check.valid) {
+      set({ lastError: `Cannot rotate: ${check.message}` });
+      return false;
+    }
+    const res = rotateVertex(state.graph, vertexId, nextOrientation);
+    if (!res.ok) {
+      set({ lastError: res.message });
+      return false;
+    }
+    set({
+      graph: res.graph,
+      undoStack: pushUndo(state.undoStack, state.graph, state.lastAssignedStyleId),
+      redoStack: [],
+      lastError: null,
+    });
+    return true;
+  },
+
+  changeBuildingStyle: (vertexId, buildingStyleId) => {
+    const state = get();
+    const res = updateVertexStyle(state.graph, vertexId, buildingStyleId);
+    if (!res.ok) {
+      set({ lastError: res.message });
+      return false;
+    }
+    set({
+      graph: res.graph,
+      undoStack: pushUndo(state.undoStack, state.graph, state.lastAssignedStyleId),
+      redoStack: [],
+      lastError: null,
+    });
+    return true;
+  },
+
+  editEdgeWeight: (edgeId, weight) => {
+    const state = get();
+    const res = updateEdgeWeight(state.graph, edgeId, weight);
+    if (!res.ok) {
+      set({ lastError: res.message });
+      return false;
+    }
+    set({
+      graph: res.graph,
+      undoStack: pushUndo(state.undoStack, state.graph, state.lastAssignedStyleId),
+      redoStack: [],
+      lastError: null,
+    });
+    return true;
+  },
+
+  reverseSelectedEdge: (edgeId) => {
+    const state = get();
+    const res = reverseEdge(state.graph, edgeId);
+    if (!res.ok) {
+      set({ lastError: res.message });
+      return false;
+    }
+    set({
+      graph: res.graph,
+      undoStack: pushUndo(state.undoStack, state.graph, state.lastAssignedStyleId),
+      redoStack: [],
+      lastError: null,
+    });
+    return true;
+  },
+
+  addReciprocalEdge: (edgeId) => {
+    const state = get();
+    const edge = state.graph.edges.find((e) => e.id === edgeId);
+    if (!edge) return false;
+    return state.connectBuildings(edge.targetId, edge.sourceId, edge.weight);
+  },
+
+  clearWorld: () =>
+    set((state) => {
+      if (state.graph.vertices.length === 0 && state.graph.edges.length === 0) return state;
+      const empty = createEmptyGraph(state.graph.settings);
+      return {
+        graph: empty,
+        undoStack: pushUndo(state.undoStack, state.graph, state.lastAssignedStyleId),
+        redoStack: [],
+        lastAssignedStyleId: null,
+        selectedVertexId: null,
+        selectedEdgeId: null,
+        hoveredEdgeId: null,
+        coLocatedEdgeIds: [],
+        hoveredTileEdgeIds: [],
+        roadSourceVertexId: null,
+        placementPreview: null,
+        lastError: null,
+      };
+    }),
+
+  undo: () =>
+    set((state) => {
+      if (state.undoStack.length === 0) return state;
+      const prev = state.undoStack[state.undoStack.length - 1]!;
+      const nextUndo = state.undoStack.slice(0, -1);
+      const nextRedo = pushUndo(state.redoStack, state.graph, state.lastAssignedStyleId);
+      const hasSelectedV =
+        state.selectedVertexId !== null &&
+        prev.graph.vertices.some((v) => v.id === state.selectedVertexId);
+      const hasSelectedE =
+        state.selectedEdgeId !== null &&
+        prev.graph.edges.some((e) => e.id === state.selectedEdgeId);
+      return {
+        graph: prev.graph,
+        lastAssignedStyleId: prev.lastAssignedStyleId,
+        undoStack: nextUndo,
+        redoStack: nextRedo,
+        placementPreview: null,
+        roadSourceVertexId: null,
+        selectedVertexId: hasSelectedV ? state.selectedVertexId : null,
+        selectedEdgeId: hasSelectedE ? state.selectedEdgeId : null,
+        coLocatedEdgeIds: hasSelectedE ? state.coLocatedEdgeIds : [],
+        lastError: null,
+      };
+    }),
+
+  redo: () =>
+    set((state) => {
+      if (state.redoStack.length === 0) return state;
+      const next = state.redoStack[state.redoStack.length - 1]!;
+      const nextRedo = state.redoStack.slice(0, -1);
+      const nextUndo = pushUndo(state.undoStack, state.graph, state.lastAssignedStyleId);
+      const hasSelectedV =
+        state.selectedVertexId !== null &&
+        next.graph.vertices.some((v) => v.id === state.selectedVertexId);
+      const hasSelectedE =
+        state.selectedEdgeId !== null &&
+        next.graph.edges.some((e) => e.id === state.selectedEdgeId);
+      return {
+        graph: next.graph,
+        lastAssignedStyleId: next.lastAssignedStyleId,
+        undoStack: nextUndo,
+        redoStack: nextRedo,
+        placementPreview: null,
+        roadSourceVertexId: null,
+        selectedVertexId: hasSelectedV ? state.selectedVertexId : null,
+        selectedEdgeId: hasSelectedE ? state.selectedEdgeId : null,
+        coLocatedEdgeIds: hasSelectedE ? state.coLocatedEdgeIds : [],
+        lastError: null,
       };
     }),
 
@@ -442,6 +1030,7 @@ export const useGraphStore = create<GraphStoreState>((set) => ({
       selectedVertexId: vertexId,
       selectedEdgeId: null,
       coLocatedEdgeIds: [],
+      lastError: null,
     }),
 
   selectEdge: (edgeId, coLocatedEdgeIds = []) =>
@@ -449,6 +1038,7 @@ export const useGraphStore = create<GraphStoreState>((set) => ({
       selectedVertexId: null,
       selectedEdgeId: edgeId,
       coLocatedEdgeIds: edgeId ? (coLocatedEdgeIds.length > 0 ? coLocatedEdgeIds : [edgeId]) : [],
+      lastError: null,
     }),
 
   setHoveredEdge: (edgeId, coLocatedEdgeIds = []) =>
@@ -489,11 +1079,8 @@ export const useGraphStore = create<GraphStoreState>((set) => ({
     })),
 
   setShowGrid: (visible) => set({ showGrid: visible }),
-
   setCameraProjection: (mode) => set({ cameraProjection: mode }),
-
   setCameraFovDeg: (fovDeg) => set({ cameraFovDeg: fovDeg }),
-
   setCameraSnapshot: (snapshot) => set({ cameraSnapshot: snapshot }),
 
   requestCameraZoomIn: () =>
@@ -535,6 +1122,8 @@ export const useGraphStore = create<GraphStoreState>((set) => ({
     const lastStyle = fresh.vertices[fresh.vertices.length - 1]?.buildingStyleId ?? null;
     set({
       graph: fresh,
+      undoStack: [],
+      redoStack: [],
       lastAssignedStyleId: lastStyle,
       lastError: null,
       selectedVertexId: null,
@@ -542,6 +1131,8 @@ export const useGraphStore = create<GraphStoreState>((set) => ({
       hoveredEdgeId: null,
       coLocatedEdgeIds: [],
       hoveredTileEdgeIds: [],
+      roadSourceVertexId: null,
+      placementPreview: null,
     });
   },
 }));

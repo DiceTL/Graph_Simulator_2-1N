@@ -214,6 +214,104 @@ export function rotateVertex(
   };
 }
 
+/** Update a vertex's position and discrete orientation atomically. */
+export function moveAndRotateVertex(
+  graph: GraphData,
+  vertexId: string,
+  position: Point2D,
+  orientation: BuildingOrientation,
+): GraphResult<Vertex> {
+  if (!isValidPosition(position)) {
+    return fail('INVALID_POSITION', 'Vertex position must have finite x and y coordinates.');
+  }
+  if (!isValidOrientation(orientation)) {
+    return fail(
+      'INVALID_ORIENTATION',
+      `Vertex orientation must be one of: ${DISCRETE_ORIENTATIONS.join(', ')}.`,
+    );
+  }
+  const target = graph.vertices.find((v) => v.id === vertexId);
+  if (!target) {
+    return fail('VERTEX_NOT_FOUND', `Vertex "${vertexId}" does not exist.`);
+  }
+
+  const updated: Vertex = {
+    ...target,
+    position: { x: position.x, y: position.y },
+    orientation,
+  };
+
+  return {
+    ok: true,
+    value: updated,
+    graph: {
+      ...graph,
+      vertices: graph.vertices.map((v) => (v.id === vertexId ? updated : v)),
+    },
+  };
+}
+
+/** Update a vertex's cosmetic buildingStyleId without altering ID, label, or connectivity. */
+export function updateVertexStyle(
+  graph: GraphData,
+  vertexId: string,
+  buildingStyleId: string,
+): GraphResult<Vertex> {
+  const target = graph.vertices.find((v) => v.id === vertexId);
+  if (!target) {
+    return fail('VERTEX_NOT_FOUND', `Vertex "${vertexId}" does not exist.`);
+  }
+
+  const updated: Vertex = {
+    ...target,
+    buildingStyleId,
+  };
+
+  return {
+    ok: true,
+    value: updated,
+    graph: {
+      ...graph,
+      vertices: graph.vertices.map((v) => (v.id === vertexId ? updated : v)),
+    },
+  };
+}
+
+/** Reverse a directed edge's direction if the reverse edge does not already exist. */
+export function reverseEdge(graph: GraphData, edgeId: string): GraphResult<Edge> {
+  const target = graph.edges.find((e) => e.id === edgeId);
+  if (!target) {
+    return fail('EDGE_NOT_FOUND', `Edge "${edgeId}" does not exist.`);
+  }
+
+  if (graph.settings.directed) {
+    const hasReverse = graph.edges.some(
+      (e) => e.id !== edgeId && e.sourceId === target.targetId && e.targetId === target.sourceId,
+    );
+    if (hasReverse) {
+      return fail(
+        'PARALLEL_EDGE',
+        `A directed edge from "${target.targetId}" to "${target.sourceId}" already exists.`,
+      );
+    }
+  }
+
+  const updated: Edge = {
+    ...target,
+    sourceId: target.targetId,
+    targetId: target.sourceId,
+  };
+
+  return {
+    ok: true,
+    value: updated,
+    graph: {
+      ...graph,
+      edges: graph.edges.map((e) => (e.id === edgeId ? updated : e)),
+    },
+  };
+}
+
 export interface AddEdgeInput {
   readonly sourceId: string;
   readonly targetId: string;

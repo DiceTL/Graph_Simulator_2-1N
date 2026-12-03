@@ -1,6 +1,10 @@
 import * as THREE from 'three';
-import type { GraphData } from '../core/graph/index.ts';
-import { computeRoadNetwork } from '../core/routing/index.ts';
+import type { GraphData, Point2D } from '../core/graph/index.ts';
+import { computeRoadNetwork, type PlacementPreviewState } from '../core/routing/index.ts';
+import {
+  buildPlacementPreviewGroup,
+  disposePlacementPreviewGroup,
+} from './placementPreview.ts';
 import {
   AssetRegistry,
   createBuildingGroup,
@@ -46,6 +50,8 @@ export interface WorldSelectionState {
   readonly hoveredTileEdgeIds?: readonly string[];
 }
 
+export type SceneEditorTool = 'select' | 'place' | 'road' | 'erase' | 'edit';
+
 export interface WorldSceneOptions {
   readonly assetRegistry?: AssetRegistry;
   readonly terrainDimensions?: TerrainDimensions;
@@ -56,6 +62,12 @@ export interface WorldSceneOptions {
   readonly onSelectEdge?: (edgeId: string | null, coLocatedEdgeIds: readonly string[]) => void;
   readonly onHoverEdge?: (edgeId: string | null, coLocatedEdgeIds: readonly string[]) => void;
   readonly onClearSelection?: () => void;
+  readonly onPreviewGroundMove?: (point: Point2D) => void;
+  readonly onPreviewConfirm?: () => void;
+  readonly onStartBuildingDrag?: (vertexId: string) => void;
+  readonly onRoadVertexClick?: (vertexId: string) => void;
+  readonly onEraseVertex?: (vertexId: string) => void;
+  readonly onEraseEdge?: (edgeId: string) => void;
 }
 
 /**
@@ -73,6 +85,9 @@ export class WorldSceneManager {
   private readonly terrainGrid: THREE.LineSegments;
   private readonly worldGroup: THREE.Group;
   private readonly buildingHighlightsGroup: THREE.Group;
+  private readonly previewContainerGroup: THREE.Group;
+  private readonly groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  private readonly groundHitPoint = new THREE.Vector3();
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointerNdc = new THREE.Vector2();
   private readonly resizeObserver: ResizeObserver;
@@ -81,9 +96,18 @@ export class WorldSceneManager {
   private readonly onSelectEdge?: (edgeId: string | null, coLocatedEdgeIds: readonly string[]) => void;
   private readonly onHoverEdge?: (edgeId: string | null, coLocatedEdgeIds: readonly string[]) => void;
   private readonly onClearSelection?: () => void;
+  private readonly onPreviewGroundMove?: (point: Point2D) => void;
+  private readonly onPreviewConfirm?: () => void;
+  private readonly onStartBuildingDrag?: (vertexId: string) => void;
+  private readonly onRoadVertexClick?: (vertexId: string) => void;
+  private readonly onEraseVertex?: (vertexId: string) => void;
+  private readonly onEraseEdge?: (edgeId: string) => void;
 
+  private activeTool: SceneEditorTool = 'select';
+  private hasActivePreview = false;
   private activePointerId: number | null = null;
-  private activeDragMode: 'pan' | 'orbit' = 'pan';
+  private activeDragMode: 'pan' | 'orbit' | 'move_drag' = 'pan';
+  private dragCandidateVertexId: string | null = null;
   private pointerDownX = 0;
   private pointerDownY = 0;
   private pointerMoved = false;
@@ -110,6 +134,12 @@ export class WorldSceneManager {
     this.onSelectEdge = options?.onSelectEdge;
     this.onHoverEdge = options?.onHoverEdge;
     this.onClearSelection = options?.onClearSelection;
+    this.onPreviewGroundMove = options?.onPreviewGroundMove;
+    this.onPreviewConfirm = options?.onPreviewConfirm;
+    this.onStartBuildingDrag = options?.onStartBuildingDrag;
+    this.onRoadVertexClick = options?.onRoadVertexClick;
+    this.onEraseVertex = options?.onEraseVertex;
+    this.onEraseEdge = options?.onEraseEdge;
     const terrainDims = options?.terrainDimensions ?? DEFAULT_TERRAIN_DIMENSIONS;
 
     this.scene = new THREE.Scene();
@@ -157,6 +187,10 @@ export class WorldSceneManager {
     this.buildingHighlightsGroup = new THREE.Group();
     this.buildingHighlightsGroup.name = 'building_highlights';
     this.scene.add(this.buildingHighlightsGroup);
+
+    this.previewContainerGroup = new THREE.Group();
+    this.previewContainerGroup.name = 'placement_preview_container';
+    this.scene.add(this.previewContainerGroup);
 
     this.bindCameraEvents();
 
@@ -218,11 +252,25 @@ export class WorldSceneManager {
 
   private readonly handlePointerDown = (event: PointerEvent): void => {
     if (this.activePointerId !== null) return;
-    // Temporary ADR-002 calibration: right-drag or Shift+left-drag orbits; left/middle-drag pans
+    this.dragCandidateVertexId = null;
+
+    // Temporary ADR-002 calibration: right-drag or Shift+left-drag orbits; middle-drag pans
     if (event.button === 2 || (event.button === 0 && event.shiftKey)) {
       this.activeDragMode = 'orbit';
-    } else if (event.button === 0 || event.button === 1) {
+    } else if (event.button === 1) {
       this.activeDragMode = 'pan';
+    } else if (event.button === 0) {
+      this.activeDragMode = 'pan';
+      // In select mode (without an active menu-driven preview), dragging a building initiates a Move drag
+      if (!this.prototypeActive && this.activeTool === 'select' && !this.hasActivePreview) {
+        const hits = this.raycastWorld(event.clientX, event.clientY);
+        const buildingHit = hits.find(
+          (h) => h.object.userData?.selectableKind === 'building' && h.object.userData?.vertexId,
+        );
+        if (buildingHit) {
+          this.dragCandidateVertexId = String(buildingHit.object.userData.vertexId);
+        }
+      }
     } else {
       return;
     }
@@ -234,13 +282,24 @@ export class WorldSceneManager {
     this.lastPointerX = event.clientX;
     this.lastPointerY = event.clientY;
     this.renderer.domElement.setPointerCapture(event.pointerId);
-    this.renderer.domElement.style.cursor = this.activeDragMode === 'orbit' ? 'move' : 'grabbing';
+    this.renderer.domElement.style.cursor =
+      this.activeDragMode === 'orbit'
+        ? 'move'
+        : this.dragCandidateVertexId
+          ? 'grabbing'
+          : 'grabbing';
   };
 
   private readonly handlePointerMove = (event: PointerEvent): void => {
     if (this.activePointerId === null) {
       if (!this.prototypeActive) {
-        this.handleHoverRaycast(event.clientX, event.clientY);
+        if (this.hasActivePreview) {
+          const groundPt = this.raycastGroundPlane(event.clientX, event.clientY);
+          if (groundPt) this.onPreviewGroundMove?.(groundPt);
+          this.renderer.domElement.style.cursor = 'crosshair';
+        } else {
+          this.handleHoverRaycast(event.clientX, event.clientY);
+        }
       }
       return;
     }
@@ -250,8 +309,20 @@ export class WorldSceneManager {
     const dy = event.clientY - this.lastPointerY;
     this.lastPointerX = event.clientX;
     this.lastPointerY = event.clientY;
-    if (Math.hypot(event.clientX - this.pointerDownX, event.clientY - this.pointerDownY) > 4) {
+    const dist = Math.hypot(event.clientX - this.pointerDownX, event.clientY - this.pointerDownY);
+    if (dist > 5) {
       this.pointerMoved = true;
+      if (this.dragCandidateVertexId && this.activeDragMode === 'pan') {
+        this.activeDragMode = 'move_drag';
+        this.onStartBuildingDrag?.(this.dragCandidateVertexId);
+      }
+    }
+
+    if (this.activeDragMode === 'move_drag') {
+      const groundPt = this.raycastGroundPlane(event.clientX, event.clientY);
+      if (groundPt) this.onPreviewGroundMove?.(groundPt);
+      this.renderer.domElement.style.cursor = 'grabbing';
+      return;
     }
 
     if (this.activeDragMode === 'orbit') {
@@ -271,13 +342,41 @@ export class WorldSceneManager {
     if (this.renderer.domElement.hasPointerCapture(event.pointerId)) {
       this.renderer.domElement.releasePointerCapture(event.pointerId);
     }
-    const wasClick = !this.pointerMoved && this.activeDragMode === 'pan' && event.button === 0;
+    const mode = this.activeDragMode;
+    const wasClick = !this.pointerMoved && mode === 'pan' && event.button === 0;
     this.activePointerId = null;
-    this.renderer.domElement.style.cursor = 'grab';
+    this.dragCandidateVertexId = null;
+    this.activeDragMode = 'pan';
+    this.renderer.domElement.style.cursor = this.hasActivePreview ? 'crosshair' : 'grab';
+
+    if (mode === 'move_drag') {
+      const groundPt = this.raycastGroundPlane(event.clientX, event.clientY);
+      if (groundPt) this.onPreviewGroundMove?.(groundPt);
+      this.onPreviewConfirm?.();
+      return;
+    }
+
     if (wasClick && !this.prototypeActive) {
+      if (this.hasActivePreview) {
+        const groundPt = this.raycastGroundPlane(event.clientX, event.clientY);
+        if (groundPt) this.onPreviewGroundMove?.(groundPt);
+        this.onPreviewConfirm?.();
+        return;
+      }
       this.handleClickRaycast(event.clientX, event.clientY);
     }
   };
+
+  private raycastGroundPlane(clientX: number, clientY: number): Point2D | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    this.pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(this.pointerNdc, this.cameraController.activeCamera);
+    const hit = this.raycaster.ray.intersectPlane(this.groundPlane, this.groundHitPoint);
+    if (!hit) return null;
+    return { x: hit.x, y: hit.z };
+  }
 
   private raycastWorld(clientX: number, clientY: number): THREE.Intersection[] {
     const rect = this.renderer.domElement.getBoundingClientRect();
@@ -306,14 +405,48 @@ export class WorldSceneManager {
     const hits = this.raycastWorld(clientX, clientY);
     const roadHits = hits.map((h) => ({ userData: h.object.userData, distance: h.distance }));
     const roadPick = resolveRoadPickFromHits(roadHits, this.selectionState.selectedEdgeId, true);
+    const buildingHit = hits.find(
+      (h) => h.object.userData?.selectableKind === 'building' && h.object.userData?.vertexId,
+    );
 
-    // Tier 1 & 2 road markers/strips always take priority; otherwise compare building vs tile distance
-    if (roadPick && (roadPick.source === 'signpost' || roadPick.source === 'arrow' || roadPick.source === 'edge_strip')) {
+    if (this.activeTool === 'road') {
+      if (buildingHit) {
+        this.onRoadVertexClick?.(String(buildingHit.object.userData.vertexId));
+      }
+      return;
+    }
+
+    if (this.activeTool === 'erase') {
+      if (
+        roadPick &&
+        (roadPick.source === 'signpost' ||
+          roadPick.source === 'arrow' ||
+          roadPick.source === 'edge_strip')
+      ) {
+        this.onEraseEdge?.(roadPick.edgeId);
+        return;
+      }
+      if (buildingHit) {
+        this.onEraseVertex?.(String(buildingHit.object.userData.vertexId));
+        return;
+      }
+      if (roadPick) {
+        this.onEraseEdge?.(roadPick.edgeId);
+      }
+      return;
+    }
+
+    // Select / Edit mode: Tier 1 & 2 road markers/strips always take priority
+    if (
+      roadPick &&
+      (roadPick.source === 'signpost' ||
+        roadPick.source === 'arrow' ||
+        roadPick.source === 'edge_strip')
+    ) {
       this.onSelectEdge?.(roadPick.edgeId, roadPick.coLocatedEdgeIds);
       return;
     }
 
-    const buildingHit = hits.find((h) => h.object.userData?.selectableKind === 'building' && h.object.userData?.vertexId);
     if (buildingHit) {
       this.onSelectVertex?.(String(buildingHit.object.userData.vertexId));
       return;
@@ -454,6 +587,33 @@ export class WorldSceneManager {
     this.selectionState = state;
     if (this.prototypeActive) return;
     this.refreshSelectionHighlights();
+    this.render();
+  }
+
+  public setActiveTool(tool: SceneEditorTool): void {
+    this.activeTool = tool;
+    if (!this.hasActivePreview) {
+      this.renderer.domElement.style.cursor =
+        tool === 'place' ? 'crosshair' : tool === 'erase' ? 'not-allowed' : 'grab';
+    }
+  }
+
+  public setPlacementPreview(preview: PlacementPreviewState | null): void {
+    while (this.previewContainerGroup.children.length > 0) {
+      const child = this.previewContainerGroup.children[0];
+      if (!child) break;
+      this.previewContainerGroup.remove(child);
+      disposePlacementPreviewGroup(child as THREE.Group);
+    }
+
+    this.hasActivePreview = preview !== null && preview.mode !== 'none';
+    if (preview && preview.mode !== 'none' && !this.prototypeActive) {
+      const group = buildPlacementPreviewGroup(preview, this.assetRegistry);
+      this.previewContainerGroup.add(group);
+      this.renderer.domElement.style.cursor = 'crosshair';
+    } else if (this.activePointerId === null) {
+      this.renderer.domElement.style.cursor = 'grab';
+    }
     this.render();
   }
 

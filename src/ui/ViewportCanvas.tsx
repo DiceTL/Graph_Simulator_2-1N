@@ -7,6 +7,8 @@ export function ViewportCanvas() {
   const managerRef = useRef<WorldSceneManager | null>(null);
   const graph = useGraphStore((s) => s.graph);
   const showGrid = useGraphStore((s) => s.showGrid);
+  const activeTool = useGraphStore((s) => s.activeTool);
+  const placementPreview = useGraphStore((s) => s.placementPreview);
   const cameraProjection = useGraphStore((s) => s.cameraProjection);
   const cameraFovDeg = useGraphStore((s) => s.cameraFovDeg);
   const cameraCommand = useGraphStore((s) => s.cameraCommand);
@@ -19,11 +21,6 @@ export function ViewportCanvas() {
   const selectedEdgeId = useGraphStore((s) => s.selectedEdgeId);
   const hoveredEdgeId = useGraphStore((s) => s.hoveredEdgeId);
   const hoveredTileEdgeIds = useGraphStore((s) => s.hoveredTileEdgeIds);
-  const setCameraSnapshot = useGraphStore((s) => s.setCameraSnapshot);
-  const selectVertex = useGraphStore((s) => s.selectVertex);
-  const selectEdge = useGraphStore((s) => s.selectEdge);
-  const setHoveredEdge = useGraphStore((s) => s.setHoveredEdge);
-  const clearSelection = useGraphStore((s) => s.clearSelection);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -33,13 +30,22 @@ export function ViewportCanvas() {
     const manager = new WorldSceneManager(container, {
       showGrid: initialState.showGrid,
       projectionMode: initialState.cameraProjection,
-      onCameraChange: (snapshot) => setCameraSnapshot(snapshot),
-      onSelectVertex: (vertexId) => selectVertex(vertexId),
-      onSelectEdge: (edgeId, coLocated) => selectEdge(edgeId, coLocated),
-      onHoverEdge: (edgeId, coLocated) => setHoveredEdge(edgeId, coLocated),
-      onClearSelection: () => clearSelection(),
+      onCameraChange: (snapshot) => useGraphStore.getState().setCameraSnapshot(snapshot),
+      onSelectVertex: (vertexId) => useGraphStore.getState().selectVertex(vertexId),
+      onSelectEdge: (edgeId, coLocated) => useGraphStore.getState().selectEdge(edgeId, coLocated),
+      onHoverEdge: (edgeId, coLocated) => useGraphStore.getState().setHoveredEdge(edgeId, coLocated),
+      onClearSelection: () => useGraphStore.getState().clearSelection(),
+      onPreviewGroundMove: (pt) => useGraphStore.getState().updatePlacementPreviewPosition(pt),
+      onPreviewConfirm: () => {
+        useGraphStore.getState().confirmPlacementPreview();
+      },
+      onStartBuildingDrag: (vertexId) => useGraphStore.getState().startMovePreview(vertexId),
+      onRoadVertexClick: (vertexId) => useGraphStore.getState().handleRoadToolVertexClick(vertexId),
+      onEraseVertex: (vertexId) => useGraphStore.getState().removeBuilding(vertexId),
+      onEraseEdge: (edgeId) => useGraphStore.getState().removeRoad(edgeId),
     });
     managerRef.current = manager;
+    manager.setActiveTool(initialState.activeTool);
     if (initialState.cameraViewOverride) {
       manager.setCalibrationView(initialState.cameraViewOverride);
     }
@@ -53,11 +59,19 @@ export function ViewportCanvas() {
       manager.dispose();
       managerRef.current = null;
     };
-  }, [setCameraSnapshot, selectVertex, selectEdge, setHoveredEdge, clearSelection]);
+  }, []);
 
   useEffect(() => {
     managerRef.current?.syncGraph(graph);
   }, [graph]);
+
+  useEffect(() => {
+    managerRef.current?.setActiveTool(activeTool);
+  }, [activeTool]);
+
+  useEffect(() => {
+    managerRef.current?.setPlacementPreview(placementPreview);
+  }, [placementPreview]);
 
   useEffect(() => {
     managerRef.current?.setSelectionState({
