@@ -1,6 +1,10 @@
 import * as THREE from 'three';
 import type { GraphData, Point2D } from '../core/graph/index.ts';
-import { computeRoadNetwork, type PlacementPreviewState } from '../core/routing/index.ts';
+import {
+  computeOctilinearNetwork,
+  type ClearanceReport,
+  type PlacementPreviewState,
+} from '../core/routing/index.ts';
 import {
   buildPlacementPreviewGroup,
   disposePlacementPreviewGroup,
@@ -33,11 +37,13 @@ import {
   type OrientationPrototypeOptions,
 } from './orientationPrototype.ts';
 import {
-  createRoadNetworkGroup,
+  createOctilinearRoadNetworkGroup,
+  updateOctilinearRoadHighlights,
+  type OctilinearRoadNetworkIndex,
+} from './octilinearRoads.ts';
+import {
   disposeRoadGroup,
   resolveRoadPickFromHits,
-  updateRoadHighlights,
-  type RoadNetworkIndex,
 } from './roads.ts';
 
 function disposeObject3D(root: THREE.Object3D): void {
@@ -75,6 +81,7 @@ export interface WorldSceneOptions {
   readonly onRoadVertexClick?: (vertexId: string) => void;
   readonly onEraseVertex?: (vertexId: string) => void;
   readonly onEraseEdge?: (edgeId: string) => void;
+  readonly onRoutingDiagnostics?: (report: ClearanceReport) => void;
 }
 
 /**
@@ -109,6 +116,7 @@ export class WorldSceneManager {
   private readonly onRoadVertexClick?: (vertexId: string) => void;
   private readonly onEraseVertex?: (vertexId: string) => void;
   private readonly onEraseEdge?: (edgeId: string) => void;
+  private readonly onRoutingDiagnostics?: (report: ClearanceReport) => void;
 
   private activeTool: SceneEditorTool = 'select';
   private hasActivePreview = false;
@@ -123,7 +131,7 @@ export class WorldSceneManager {
   private animationFrameId: number | null = null;
   private lastSyncedGraph: GraphData | null = null;
   private roadHighlightsGroup: THREE.Group | null = null;
-  private roadNetworkIndex: RoadNetworkIndex | null = null;
+  private roadNetworkIndex: OctilinearRoadNetworkIndex | null = null;
   private readonly buildingHeightsByVertexId = new Map<string, number>();
   private selectionState: WorldSelectionState = {
     selectedVertexId: null,
@@ -150,6 +158,7 @@ export class WorldSceneManager {
     this.onRoadVertexClick = options?.onRoadVertexClick;
     this.onEraseVertex = options?.onEraseVertex;
     this.onEraseEdge = options?.onEraseEdge;
+    this.onRoutingDiagnostics = options?.onRoutingDiagnostics;
     const terrainDims = options?.terrainDimensions ?? DEFAULT_TERRAIN_DIMENSIONS;
 
     this.scene = new THREE.Scene();
@@ -581,22 +590,18 @@ export class WorldSceneManager {
     this.onCameraChange?.(this.cameraController.getCalibrationSnapshot());
   }
 
-  /** Rebuild dynamic buildings and auto-routed roads from pure GraphData and render once. */
+  /** Rebuild dynamic buildings and auto-routed octilinear roads from pure GraphData and render once. */
   public syncGraph(graph: GraphData): void {
     this.lastSyncedGraph = graph;
     if (this.prototypeActive || this.experimentalMode) return;
     this.clearWorldGroup();
 
-    const network = computeRoadNetwork(graph);
-    const roadGroup = createRoadNetworkGroup(network.routes, {
-      directed: graph.settings.directed,
-      weighted: graph.settings.weighted,
-      vertices: graph.vertices,
-      forecourts: network.forecourts,
-    });
+    const network = computeOctilinearNetwork(graph);
+    const roadGroup = createOctilinearRoadNetworkGroup(graph, network);
     this.roadHighlightsGroup = (roadGroup.getObjectByName('road_highlights') as THREE.Group | undefined) ?? null;
-    this.roadNetworkIndex = (roadGroup.userData.roadNetworkIndex as RoadNetworkIndex | undefined) ?? null;
+    this.roadNetworkIndex = (roadGroup.userData.octilinearIndex as OctilinearRoadNetworkIndex | undefined) ?? null;
     this.worldGroup.add(roadGroup);
+    this.onRoutingDiagnostics?.(network.clearanceReport);
 
     for (const vertex of graph.vertices) {
       const buildingGroup = createBuildingGroup(vertex, this.assetRegistry);
@@ -649,20 +654,17 @@ export class WorldSceneManager {
     this.render();
   }
 
-  public getRoadNetworkIndex(): RoadNetworkIndex | null {
+  public getRoadNetworkIndex(): OctilinearRoadNetworkIndex | null {
     return this.roadNetworkIndex;
   }
 
   private refreshSelectionHighlights(): void {
     const graph = this.lastSyncedGraph;
     if (this.roadHighlightsGroup && this.roadNetworkIndex && graph) {
-      updateRoadHighlights(this.roadHighlightsGroup, this.roadNetworkIndex, {
+      updateOctilinearRoadHighlights(this.roadHighlightsGroup, this.roadNetworkIndex, {
         selectedEdgeId: this.selectionState.selectedEdgeId,
         hoveredEdgeId: this.selectionState.hoveredEdgeId,
-        hoveredTileEdgeCount: this.selectionState.hoveredTileEdgeIds?.length ?? 0,
-        vertices: graph.vertices,
-        directed: graph.settings.directed,
-        weighted: graph.settings.weighted,
+        graph,
       });
     }
 
