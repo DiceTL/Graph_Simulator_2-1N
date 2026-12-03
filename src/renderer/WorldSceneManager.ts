@@ -13,6 +13,7 @@ import {
 } from './buildings.ts';
 import {
   FixedDioramaCameraController,
+  type CameraBounds,
   type CameraCalibrationSnapshot,
   type CameraProjectionMode,
   type CameraState,
@@ -52,9 +53,15 @@ export interface WorldSelectionState {
 
 export type SceneEditorTool = 'select' | 'place' | 'road' | 'erase' | 'edit';
 
+export interface ExperimentalSceneHandlers {
+  readonly onHoverHits?: (hits: readonly THREE.Intersection[]) => void;
+  readonly onClickHits?: (hits: readonly THREE.Intersection[]) => void;
+}
+
 export interface WorldSceneOptions {
   readonly assetRegistry?: AssetRegistry;
   readonly terrainDimensions?: TerrainDimensions;
+  readonly cameraBounds?: CameraBounds;
   readonly showGrid?: boolean;
   readonly projectionMode?: CameraProjectionMode;
   readonly onCameraChange?: (snapshot: CameraCalibrationSnapshot) => void;
@@ -125,6 +132,9 @@ export class WorldSceneManager {
     hoveredTileEdgeIds: [],
   };
   private prototypeActive = false;
+  private experimentalMode = false;
+  private experimentalHandlers: ExperimentalSceneHandlers | null = null;
+  private readonly experimentalOverlayGroup: THREE.Group;
 
   constructor(container: HTMLElement, options?: WorldSceneOptions) {
     this.container = container;
@@ -152,6 +162,7 @@ export class WorldSceneManager {
     this.cameraController = new FixedDioramaCameraController(
       width / height,
       options?.projectionMode ?? 'perspective',
+      options?.cameraBounds,
     );
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'default' });
@@ -167,7 +178,7 @@ export class WorldSceneManager {
     this.renderer.domElement.style.touchAction = 'none';
     container.appendChild(this.renderer.domElement);
 
-    this.setupLighting();
+    this.setupLighting(terrainDims);
 
     // Terrain platform & once-initialized perimeter foliage group
     this.terrainGroup = createTerrainGroup(terrainDims);
@@ -192,13 +203,17 @@ export class WorldSceneManager {
     this.previewContainerGroup.name = 'placement_preview_container';
     this.scene.add(this.previewContainerGroup);
 
+    this.experimentalOverlayGroup = new THREE.Group();
+    this.experimentalOverlayGroup.name = 'experimental_overlay_container';
+    this.scene.add(this.experimentalOverlayGroup);
+
     this.bindCameraEvents();
 
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(container);
   }
 
-  private setupLighting(): void {
+  private setupLighting(terrainDims: TerrainDimensions): void {
     // Warm ambient lift so shaded facades and cast shadows stay soft and readable
     const ambient = new THREE.AmbientLight(0xfff7e8, 0.55);
     this.scene.add(ambient);
@@ -213,11 +228,15 @@ export class WorldSceneManager {
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
     sun.shadow.camera.near = 2;
-    sun.shadow.camera.far = 96;
-    sun.shadow.camera.left = -28;
-    sun.shadow.camera.right = 28;
-    sun.shadow.camera.top = 24;
-    sun.shadow.camera.bottom = -24;
+    sun.shadow.camera.far = 110;
+    const outerHalfW = terrainDims.buildableWidth / 2 + terrainDims.borderWidth + terrainDims.rimThickness;
+    const outerHalfD = terrainDims.buildableDepth / 2 + terrainDims.borderWidth + terrainDims.rimThickness;
+    const shadowHalfX = Math.max(28, Math.ceil(outerHalfW + 9));
+    const shadowHalfY = Math.max(24, Math.ceil(outerHalfD + 10));
+    sun.shadow.camera.left = -shadowHalfX;
+    sun.shadow.camera.right = shadowHalfX;
+    sun.shadow.camera.top = shadowHalfY;
+    sun.shadow.camera.bottom = -shadowHalfY;
     sun.shadow.bias = -0.00035;
     sun.shadow.normalBias = 0.025;
     sun.shadow.radius = 2.5;
@@ -262,7 +281,7 @@ export class WorldSceneManager {
     } else if (event.button === 0) {
       this.activeDragMode = 'pan';
       // In select mode (without an active menu-driven preview), dragging a building initiates a Move drag
-      if (!this.prototypeActive && this.activeTool === 'select' && !this.hasActivePreview) {
+      if (!this.prototypeActive && !this.experimentalMode && this.activeTool === 'select' && !this.hasActivePreview) {
         const hits = this.raycastWorld(event.clientX, event.clientY);
         const buildingHit = hits.find(
           (h) => h.object.userData?.selectableKind === 'building' && h.object.userData?.vertexId,
@@ -292,6 +311,12 @@ export class WorldSceneManager {
 
   private readonly handlePointerMove = (event: PointerEvent): void => {
     if (this.activePointerId === null) {
+      if (this.experimentalMode) {
+        if (this.experimentalHandlers?.onHoverHits) {
+          this.experimentalHandlers.onHoverHits(this.raycastWorld(event.clientX, event.clientY));
+        }
+        return;
+      }
       if (!this.prototypeActive) {
         if (this.hasActivePreview) {
           const groundPt = this.raycastGroundPlane(event.clientX, event.clientY);
@@ -353,6 +378,13 @@ export class WorldSceneManager {
       const groundPt = this.raycastGroundPlane(event.clientX, event.clientY);
       if (groundPt) this.onPreviewGroundMove?.(groundPt);
       this.onPreviewConfirm?.();
+      return;
+    }
+
+    if (wasClick && this.experimentalMode) {
+      if (this.experimentalHandlers?.onClickHits) {
+        this.experimentalHandlers.onClickHits(this.raycastWorld(event.clientX, event.clientY));
+      }
       return;
     }
 
@@ -552,7 +584,7 @@ export class WorldSceneManager {
   /** Rebuild dynamic buildings and auto-routed roads from pure GraphData and render once. */
   public syncGraph(graph: GraphData): void {
     this.lastSyncedGraph = graph;
-    if (this.prototypeActive) return;
+    if (this.prototypeActive || this.experimentalMode) return;
     this.clearWorldGroup();
 
     const network = computeRoadNetwork(graph);
@@ -585,7 +617,7 @@ export class WorldSceneManager {
    */
   public setSelectionState(state: WorldSelectionState): void {
     this.selectionState = state;
-    if (this.prototypeActive) return;
+    if (this.prototypeActive || this.experimentalMode) return;
     this.refreshSelectionHighlights();
     this.render();
   }
@@ -692,6 +724,49 @@ export class WorldSceneManager {
     this.clearWorldGroup();
     this.worldGroup.add(createOrientationPrototypeGroup(this.assetRegistry, options));
     this.render();
+  }
+
+  /**
+   * Mount an isolated experimental Three.js scene group while keeping raycast picking active.
+   * Passing `null` exits experimental mode cleanly and disposes experimental resources.
+   */
+  public setExperimentalScene(
+    group: THREE.Group | null,
+    handlers?: ExperimentalSceneHandlers | null,
+  ): void {
+    this.setExperimentalOverlay(null);
+    if (group === null) {
+      this.experimentalMode = false;
+      this.experimentalHandlers = null;
+      this.clearWorldGroup();
+      this.render();
+      return;
+    }
+
+    this.prototypeActive = false;
+    this.experimentalMode = true;
+    this.experimentalHandlers = handlers ?? null;
+    this.clearWorldGroup();
+    this.worldGroup.add(group);
+    this.render();
+  }
+
+  /** Replace the lightweight experimental highlight/overlay layer without rebuilding the scene. */
+  public setExperimentalOverlay(group: THREE.Group | null): void {
+    while (this.experimentalOverlayGroup.children.length > 0) {
+      const child = this.experimentalOverlayGroup.children[0];
+      if (!child) break;
+      this.experimentalOverlayGroup.remove(child);
+      disposeObject3D(child);
+    }
+    if (group) {
+      this.experimentalOverlayGroup.add(group);
+    }
+    this.render();
+  }
+
+  public setCursor(cursor: string): void {
+    this.renderer.domElement.style.cursor = cursor;
   }
 
   private clearWorldGroup(): void {

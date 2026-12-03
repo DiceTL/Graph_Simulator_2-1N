@@ -70,8 +70,6 @@ const BASE_DISTANCE = Math.hypot(
   FIXED_CAMERA_RIG.offsetY,
   FIXED_CAMERA_RIG.offsetZ,
 );
-const BASE_ORTHO_HALF_HEIGHT =
-  BASE_DISTANCE * Math.tan(THREE.MathUtils.degToRad(FIXED_CAMERA_RIG.perspectiveFovDeg / 2));
 
 export function clampCameraState(
   state: CameraState,
@@ -124,7 +122,7 @@ export class FixedDioramaCameraController {
       FIXED_CAMERA_RIG.far,
     );
 
-    const halfH = BASE_ORTHO_HALF_HEIGHT;
+    const halfH = this.getOrthoHalfHeight();
     const halfW = halfH * this.aspect;
     this.orthographicCamera = new THREE.OrthographicCamera(
       -halfW,
@@ -161,10 +159,15 @@ export class FixedDioramaCameraController {
     return { ...this.targetState };
   }
 
+  /** Compute orthographic frustum half-height synchronized with current `this.fovDeg`. */
+  private getOrthoHalfHeight(): number {
+    return BASE_DISTANCE * Math.tan(THREE.MathUtils.degToRad(this.fovDeg / 2));
+  }
+
   public setAspect(aspect: number): void {
     this.aspect = Math.max(aspect, 0.1);
     this.perspectiveCamera.aspect = this.aspect;
-    const halfH = BASE_ORTHO_HALF_HEIGHT;
+    const halfH = this.getOrthoHalfHeight();
     const halfW = halfH * this.aspect;
     this.orthographicCamera.left = -halfW;
     this.orthographicCamera.right = halfW;
@@ -180,7 +183,7 @@ export class FixedDioramaCameraController {
    */
   public panByPixels(dx: number, dy: number, viewportHeight: number, immediate = false): void {
     const safeHeight = Math.max(viewportHeight, 1);
-    const visibleWorldHeight = (BASE_ORTHO_HALF_HEIGHT * 2) / this.targetState.zoom;
+    const visibleWorldHeight = (this.getOrthoHalfHeight() * 2) / this.targetState.zoom;
     const worldPerPixel = visibleWorldHeight / safeHeight;
     const elevationSin = Math.max(Math.sin(this.elevationRad), 0.2);
 
@@ -249,7 +252,7 @@ export class FixedDioramaCameraController {
   public setFovDeg(fovDeg: number): void {
     this.fovDeg = THREE.MathUtils.clamp(fovDeg, 15, 65);
     this.perspectiveCamera.fov = this.fovDeg;
-    const halfH = BASE_DISTANCE * Math.tan(THREE.MathUtils.degToRad(this.fovDeg / 2));
+    const halfH = this.getOrthoHalfHeight();
     const halfW = halfH * this.aspect;
     this.orthographicCamera.left = -halfW;
     this.orthographicCamera.right = halfW;
