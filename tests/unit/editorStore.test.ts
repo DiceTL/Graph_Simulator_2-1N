@@ -33,14 +33,16 @@ describe('T1.4b editor store, holographic preview, Undo/Redo & shortcut suppress
     expect(useGraphStore.getState().activeTool).toBe('place');
     expect(useGraphStore.getState().placementPreview?.orientation).toBe(45);
 
-    // Move preview to an invalid out-of-bounds spot -> confirm must NOT mutate graph or Undo
+    // Move preview to an invalid out-of-bounds spot -> confirm must NOT mutate graph, Undo, or exit Place mode
     useGraphStore.getState().updatePlacementPreviewPosition({ x: 30, y: 0 });
     expect(useGraphStore.getState().placementPreview?.validation.valid).toBe(false);
     expect(useGraphStore.getState().confirmPlacementPreview()).toBe(false);
     expect(useGraphStore.getState().graph.vertices.length).toBe(initialCount);
     expect(useGraphStore.getState().undoStack.length).toBe(0);
+    expect(useGraphStore.getState().activeTool).toBe('place');
+    expect(useGraphStore.getState().placementPreview?.mode).toBe('place');
 
-    // Move preview to a valid open spot -> confirm adds vertex with orientation 45° and pushes Undo
+    // Move preview to a valid open spot -> confirm adds vertex with orientation 45°, pushes Undo, and exits Place mode (one-shot)
     useGraphStore.getState().updatePlacementPreviewPosition({ x: -5, y: 0 });
     expect(useGraphStore.getState().placementPreview?.validation.valid).toBe(true);
     expect(useGraphStore.getState().confirmPlacementPreview()).toBe(true);
@@ -48,7 +50,14 @@ describe('T1.4b editor store, holographic preview, Undo/Redo & shortcut suppress
     expect(afterPlace.graph.vertices.length).toBe(initialCount + 1);
     expect(afterPlace.graph.vertices[afterPlace.graph.vertices.length - 1]?.orientation).toBe(45);
     expect(afterPlace.undoStack.length).toBe(1);
-    expect(afterPlace.activeTool).toBe('place');
+    expect(afterPlace.activeTool).toBe('select');
+    expect(afterPlace.placementPreview).toBeNull();
+
+    // Re-entering Place Building mode after a successful placement works cleanly
+    useGraphStore.getState().setActiveTool('place');
+    expect(useGraphStore.getState().activeTool).toBe('place');
+    expect(useGraphStore.getState().placementPreview?.mode).toBe('place');
+    useGraphStore.getState().cancelActiveMode();
 
     // Undo / Redo roundtrip
     afterPlace.undo();
@@ -57,6 +66,31 @@ describe('T1.4b editor store, holographic preview, Undo/Redo & shortcut suppress
 
     useGraphStore.getState().redo();
     expect(useGraphStore.getState().graph.vertices.length).toBe(initialCount + 1);
+  });
+
+  it('keeps Build Road mode persistent after connecting two buildings', () => {
+    const store = useGraphStore.getState();
+    const [a, b] = store.graph.vertices;
+    expect(a).toBeDefined();
+    expect(b).toBeDefined();
+    // Ensure a pair without an existing edge (starter town has 6 vertices)
+    const unconnectedTarget = store.graph.vertices.find(
+      (v) =>
+        v.id !== a!.id &&
+        !store.graph.edges.some(
+          (e) =>
+            (e.sourceId === a!.id && e.targetId === v.id) ||
+            (e.sourceId === v.id && e.targetId === a!.id),
+        ),
+    );
+    expect(unconnectedTarget).toBeDefined();
+
+    useGraphStore.getState().setActiveTool('road');
+    useGraphStore.getState().handleRoadToolVertexClick(a!.id);
+    useGraphStore.getState().handleRoadToolVertexClick(unconnectedTarget!.id);
+
+    expect(useGraphStore.getState().activeTool).toBe('road');
+    expect(useGraphStore.getState().roadSourceVertexId).toBeNull();
   });
 
   it('throttles Move preview route recomputation to snapped cell / orientation changes and cancels cleanly', () => {

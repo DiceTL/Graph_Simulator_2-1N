@@ -678,26 +678,17 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
         set({ lastError: res.message });
         return false;
       }
-      const nextStyle = pickNextBuildingStyleId(
-        res.value.buildingStyleId,
-        STARTER_BUILDING_STYLE_IDS,
-      );
-      const nextValidation = validateBuildingPlacement(
-        res.graph,
-        preview.snappedPosition,
-        preview.orientation,
-      );
       set({
         graph: res.graph,
         undoStack: pushUndo(state.undoStack, state.graph, state.lastAssignedStyleId),
         redoStack: [],
         lastAssignedStyleId: res.value.buildingStyleId,
         lastError: null,
-        placementPreview: {
-          ...preview,
-          buildingStyleId: nextStyle,
-          validation: nextValidation,
-        },
+        activeTool: 'select',
+        placementPreview: null,
+        selectedVertexId: null,
+        selectedEdgeId: null,
+        coLocatedEdgeIds: [],
       });
       return true;
     }

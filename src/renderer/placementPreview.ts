@@ -1,41 +1,47 @@
 import * as THREE from 'three';
 import {
   getBuildingAccessSides,
+  ROAD_GRID_CELL_SIZE,
+  type GridCell,
   type PlacementPreviewState,
   type RoutedRoad,
 } from '../core/routing/index.ts';
+import type { Point2D } from '../core/graph/index.ts';
 import type { AssetRegistry } from './assets/AssetRegistry.ts';
 import { disposeRoadGroup } from './roads.ts';
 
 const PREVIEW_VALID_COLOR = 0x14b8a6;
 const PREVIEW_INVALID_COLOR = 0xd9534f;
-const PREVIEW_OPACITY = 0.48;
 const Y_CELL_HIGHLIGHT = 0.028;
-const Y_ENTRANCE_INDICATOR = 0.045;
+const Y_ENTRANCE_INDICATOR = 0.048;
 const Y_ROUTE_PREVIEW = 0.075;
+const PREVIEW_VISUAL_HALF_CELLS = 2; // 5x5 grid squares around snapped center
+const PREVIEW_VISUAL_EXPANSION = ROAD_GRID_CELL_SIZE;
 
-function applyHolographicMaterial(root: THREE.Object3D, colorHex: number): void {
-  const mat = new THREE.MeshStandardMaterial({
-    color: colorHex,
-    emissive: colorHex,
-    emissiveIntensity: 0.22,
-    transparent: true,
-    opacity: PREVIEW_OPACITY,
-    depthWrite: false,
-    roughness: 0.55,
-    metalness: 0.05,
-  });
-
+function prepareNaturalPreviewModel(root: THREE.Object3D): void {
   root.traverse((obj) => {
     if (obj instanceof THREE.Mesh) {
-      // Dispose original per-mesh materials if they are not shared
-      obj.material = mat;
       obj.castShadow = false;
       obj.receiveShadow = false;
-    } else if (obj instanceof THREE.LineSegments) {
-      obj.visible = false;
     }
   });
+}
+
+/**
+ * Compute the fixed 5x5 visual placement grid cells around `position`,
+ * independent of building orientation so squares do not extend at diagonal angles
+ * and without altering actual building occupancy or OBB/SAT collision validation.
+ */
+export function getExpandedVisualFootprintCells(position: Point2D): readonly GridCell[] {
+  const cx = Math.round(position.x);
+  const cz = Math.round(position.y);
+  const cells: GridCell[] = [];
+  for (let gx = cx - PREVIEW_VISUAL_HALF_CELLS; gx <= cx + PREVIEW_VISUAL_HALF_CELLS; gx++) {
+    for (let gz = cz - PREVIEW_VISUAL_HALF_CELLS; gz <= cz + PREVIEW_VISUAL_HALF_CELLS; gz++) {
+      cells.push({ gx, gz });
+    }
+  }
+  return cells;
 }
 
 function createRoutePreviewRibbons(routes: readonly RoutedRoad[], colorHex: number): THREE.Group {
@@ -71,9 +77,10 @@ function createRoutePreviewRibbons(routes: readonly RoutedRoad[], colorHex: numb
 }
 
 /**
- * Build a translucent holographic preview group for Place or Move mode,
- * showing the exact building model, occupied footprint cells, primary entrance indicator,
- * valid/invalid tint, and lightweight incident road preview ribbons in Move mode.
+ * Build a natural-material placement/movement preview group for Place or Move mode:
+ * displays the actual selected building model with its normal materials and colors,
+ * plus separate occupied footprint cells, rotated footprint boundary, primary entrance
+ * indicator, valid/invalid placement feedback, and lightweight Move-mode road ribbons.
  */
 export function buildPlacementPreviewGroup(
   preview: PlacementPreviewState,
@@ -84,29 +91,34 @@ export function buildPlacementPreviewGroup(
 
   const colorHex = preview.validation.valid ? PREVIEW_VALID_COLOR : PREVIEW_INVALID_COLOR;
 
-  // 1. Translucent holographic building model
+  // 1. Natural-material building model (normal colors, materials, and outlines preserved)
   const built = assetRegistry.buildBuilding(preview.buildingStyleId);
   const model = built.group;
-  applyHolographicMaterial(model, colorHex);
+  model.name = 'preview_building_model';
+  prepareNaturalPreviewModel(model);
   model.position.set(preview.snappedPosition.x, 0.02, preview.snappedPosition.y);
   model.rotation.y = THREE.MathUtils.degToRad(preview.orientation);
   root.add(model);
 
-  // 2. Occupied footprint cell highlights
-  if (preview.validation.intersectingCells.length > 0) {
+  // 2. Separate fixed 5x5 visual footprint cell highlights (1 cell border beyond 3x3)
+  const expandedCells = getExpandedVisualFootprintCells(preview.snappedPosition);
+  if (expandedCells.length > 0) {
+    const cellsGroup = new THREE.Group();
+    cellsGroup.name = 'preview_footprint_cells';
     const cellGeom = new THREE.PlaneGeometry(0.94, 0.94);
     const cellMat = new THREE.MeshBasicMaterial({
       color: colorHex,
       transparent: true,
-      opacity: 0.34,
+      opacity: 0.3,
       depthWrite: false,
     });
-    for (const cell of preview.validation.intersectingCells) {
+    for (const cell of expandedCells) {
       const quad = new THREE.Mesh(cellGeom, cellMat);
       quad.rotation.x = -Math.PI / 2;
       quad.position.set(cell.gx, Y_CELL_HIGHLIGHT, cell.gz);
-      root.add(quad);
+      cellsGroup.add(quad);
     }
+    root.add(cellsGroup);
   }
 
   // 3. Primary entrance indicator (rotated local front +Z side)
@@ -122,23 +134,26 @@ export function buildPlacementPreviewGroup(
     const arrowMat = new THREE.MeshBasicMaterial({
       color: colorHex,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.9,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
     const arrow = new THREE.Mesh(arrowGeom, arrowMat);
+    arrow.name = 'preview_entrance_indicator';
     arrow.rotation.x = -Math.PI / 2;
     const angle = Math.atan2(frontSide.normal.x, frontSide.normal.y);
     arrow.rotation.z = angle - Math.PI;
+    const isDiagonal = Math.abs(frontSide.normal.x) > 0.1 && Math.abs(frontSide.normal.y) > 0.1;
+    const arrowOffset = PREVIEW_VISUAL_EXPANSION + 0.42 + (isDiagonal ? ROAD_GRID_CELL_SIZE : 0);
     arrow.position.set(
-      frontSide.anchor.x + frontSide.normal.x * 0.42,
+      frontSide.anchor.x + frontSide.normal.x * arrowOffset,
       Y_ENTRANCE_INDICATOR,
-      frontSide.anchor.y + frontSide.normal.y * 0.42,
+      frontSide.anchor.y + frontSide.normal.y * arrowOffset,
     );
     root.add(arrow);
   }
 
-  // 4. Lightweight incident road preview ribbons in Move mode
+  // 5. Lightweight incident road preview ribbons in Move mode
   if (preview.mode === 'move' && preview.previewRoutes.length > 0) {
     root.add(createRoutePreviewRibbons(preview.previewRoutes, colorHex));
   }
