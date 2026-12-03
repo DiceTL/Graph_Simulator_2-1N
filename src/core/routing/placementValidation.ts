@@ -223,7 +223,6 @@ export function computeMovePreviewRoutes(
   graph: GraphData,
   movingVertexId: string,
   position: Point2D,
-  _orientation: BuildingOrientation,
 ): readonly RoutedRoad[] {
   return computeMovePreviewOctilinearRoutes(graph, movingVertexId, position).map(
     toPreviewRoutedRoad,
