@@ -15,6 +15,8 @@ import {
   computeExperimentalOctilinearNetwork,
   dist2D,
   getPrototypeFixture,
+  intersectSegmentsStrict,
+  MAX_AT_GRADE_CROSSING_BUNDLES,
   pointToSegmentDistance,
   PROTOTYPE_FIXTURES,
   segmentsShareCollinearOverlap,
@@ -354,33 +356,51 @@ describe('T1.3c Experimental Octilinear Core — Crossing Zones & Geometry Verif
     expect(sep).toBeGreaterThanOrEqual(3.0);
   });
 
-  it('cross2, cross3, cross4 produce compact at-grade Crossing Zones with 2, 3, and 4 axes respectively', () => {
+  it('cross2 and cross3 stay compact at-grade while cross4 enforces the 3-route at-grade cap', () => {
     for (const [id, count] of [
       ['cross2', 2],
       ['cross3', 3],
-      ['cross4', 4],
     ] as const) {
       const g = getPrototypeFixture(id).build({ board: 'B1' });
       const res = computeExperimentalOctilinearNetwork(g, { envelope: 'W2', board: 'B1' });
       expect(res.crossingZones, `${id} zone count`).toHaveLength(1);
       expect(res.crossingZones[0]!.resolution).toBe('at_grade');
-      expect(res.crossingZones[0]!.edgeIds).toHaveLength(count);
+      expect(res.crossingZones[0]!.groundBundleKeys).toHaveLength(count);
+      expect(res.crossingZones[0]!.elevatedBundleKeys).toHaveLength(0);
       expect(res.crossingZones[0]!.axes).toHaveLength(count);
     }
+
+    const g4 = getPrototypeFixture('cross4').build({ board: 'B1' });
+    const res4 = computeExperimentalOctilinearNetwork(g4, { envelope: 'W2', board: 'B1' });
+    expect(res4.clearanceReport.unresolvedRouteCount).toBe(0);
+    expect(res4.crossingZones).toHaveLength(1);
+    expect(res4.crossingZones[0]!.resolution).toBe('overpass_fallback');
+    expect(res4.crossingZones[0]!.groundBundleKeys.length).toBeLessThanOrEqual(
+      MAX_AT_GRADE_CROSSING_BUNDLES,
+    );
+    expect(res4.crossingZones[0]!.elevatedEdgeIds.length).toBeGreaterThanOrEqual(1);
   });
 
-  it('cross5 and congested_fallback deterministically trigger explicit overpass fallback with zero heading change inside crossings', () => {
-    for (const id of ['cross5', 'congested_fallback'] as const) {
-      const g = getPrototypeFixture(id).build({ board: 'B1' });
-      const res = computeExperimentalOctilinearNetwork(g, { envelope: 'W2', board: 'B1' });
-      expect(res.clearanceReport.unresolvedRouteCount, `${id} unresolved`).toBe(0);
-      const hasOverpass =
-        res.crossingZones.some((z) => z.resolution === 'overpass_fallback') ||
-        res.routes.some((r) => r.status === 'grade_separated');
-      expect(hasOverpass, `${id} should trigger overpass fallback`).toBe(true);
+  it('cross5 (B1) and congested_fallback (B3) trigger deterministic overpass fallback with zero heading change inside crossings', () => {
+    const cases: Array<{ readonly id: 'cross5' | 'congested_fallback'; readonly board: BoardPreset; readonly expectOverpass: boolean }> = [
+      { id: 'cross5', board: 'B1', expectOverpass: true },
+      { id: 'congested_fallback', board: 'B1', expectOverpass: false },
+      { id: 'congested_fallback', board: 'B3', expectOverpass: true },
+    ];
+    for (const { id, board, expectOverpass } of cases) {
+      const g = getPrototypeFixture(id).build({ board });
+      const res = computeExperimentalOctilinearNetwork(g, { envelope: 'W2', board });
+      expect(res.clearanceReport.unresolvedRouteCount, `${id}/${board} unresolved`).toBe(0);
+      if (expectOverpass) {
+        const hasOverpass =
+          res.crossingZones.some((z) => z.resolution === 'overpass_fallback') ||
+          res.routes.some((r) => r.status === 'grade_separated');
+        expect(hasOverpass, `${id}/${board} should trigger overpass fallback`).toBe(true);
+      }
 
       // Verify no route changes heading at an intersection point
       for (const zone of res.crossingZones) {
+        expect(zone.groundBundleKeys.length).toBeLessThanOrEqual(MAX_AT_GRADE_CROSSING_BUNDLES);
         for (const inter of zone.intersections) {
           for (const eid of inter.edgeIds) {
             const route = res.routesByEdgeId.get(eid)!;
@@ -388,13 +408,84 @@ describe('T1.3c Experimental Octilinear Core — Crossing Zones & Geometry Verif
             for (const corner of interiorCorners) {
               expect(
                 dist2D(corner, inter.point),
-                `${id} route ${eid} turned at crossing ${inter.point.x},${inter.point.y}`,
+                `${id}/${board} route ${eid} turned at crossing ${inter.point.x},${inter.point.y}`,
               ).toBeGreaterThan(0.2);
             }
           }
         }
       }
     }
+  });
+
+  it('enforces the 3-route at-grade Crossing Zone cap and complete crossing classification across all 17 fixtures', () => {
+    for (const fixture of PROTOTYPE_FIXTURES) {
+      const board: BoardPreset = fixture.id === 'k33' ? 'B2' : 'B1';
+      const g = fixture.build({ board });
+      const res = computeExperimentalOctilinearNetwork(g, { envelope: 'W2', board });
+
+      for (const zone of res.crossingZones) {
+        expect(
+          zone.groundBundleKeys.length,
+          `${fixture.id} zone ${zone.id} exceeded 3-route at-grade cap`,
+        ).toBeLessThanOrEqual(MAX_AT_GRADE_CROSSING_BUNDLES);
+      }
+
+      // Every geometric ground-to-ground intersection between distinct bundles must belong to a Crossing Zone
+      const groundSegs = res.routes.flatMap((r) =>
+        r.status === 'unresolved_capacity'
+          ? []
+          : r.segments
+              .filter((s) => s.elevation === 'ground')
+              .map((s) => ({ bundleKey: r.bundleKey, p0: s.p0, p1: s.p1 })),
+      );
+      for (let i = 0; i < groundSegs.length; i++) {
+        const a = groundSegs[i]!;
+        for (let j = i + 1; j < groundSegs.length; j++) {
+          const b = groundSegs[j]!;
+          if (a.bundleKey === b.bundleKey) continue;
+          const hit = intersectSegmentsStrict(a.p0, a.p1, b.p0, b.p1, 1e-4);
+          if (!hit) continue;
+          const covered = res.crossingZones.some(
+            (cz) => dist2D(hit.point, cz.center) <= cz.radius + 0.1,
+          );
+          expect(
+            covered,
+            `${fixture.id} unclassified ground crossing at (${hit.point.x}, ${hit.point.y})`,
+          ).toBe(true);
+        }
+      }
+    }
+  });
+
+  it('resolves K3,3 (9/9) across B1, B2, and B3 and K5 (10/10) across B1, B2, and B3 deterministically without shared corridors', () => {
+    for (const board of ['B1', 'B2', 'B3'] as const satisfies readonly BoardPreset[]) {
+      const gK33 = getPrototypeFixture('k33').build({ board });
+      const resK33 = computeExperimentalOctilinearNetwork(gK33, { envelope: 'W2', board });
+      expect(resK33.routes).toHaveLength(9);
+      expect(resK33.clearanceReport.unresolvedRouteCount, `k33/${board} unresolved`).toBe(0);
+      assertNoSharedNonReciprocalSegments(resK33);
+
+      const gK5 = getPrototypeFixture('k5').build({ board });
+      const resK5 = computeExperimentalOctilinearNetwork(gK5, { envelope: 'W2', board });
+      expect(resK5.routes).toHaveLength(10);
+      expect(resK5.clearanceReport.unresolvedRouteCount, `k5/${board} unresolved`).toBe(0);
+      assertNoSharedNonReciprocalSegments(resK5);
+    }
+
+    // Verify k33 on B2 is 100% deterministic under permuted vertex & edge insertion orders
+    const baseK33B2 = getPrototypeFixture('k33').build({ board: 'B2' });
+    const baseNorm = normalizeResultForDeterminism(
+      baseK33B2,
+      computeExperimentalOctilinearNetwork(baseK33B2, { envelope: 'W2', board: 'B2' }),
+    );
+    const revV = Array.from({ length: baseK33B2.vertices.length }, (_, i) => i).reverse();
+    const revE = Array.from({ length: baseK33B2.edges.length }, (_, i) => i).reverse();
+    const perm = rebuildGraphWithPermutedCreationOrder(baseK33B2, revV, revE);
+    const permNorm = normalizeResultForDeterminism(
+      perm,
+      computeExperimentalOctilinearNetwork(perm, { envelope: 'W2', board: 'B2' }),
+    );
+    expect(permNorm).toEqual(baseNorm);
   });
 
   it('reports honest metric clearances across W1/W2/W3 and B1/B2/B3', () => {

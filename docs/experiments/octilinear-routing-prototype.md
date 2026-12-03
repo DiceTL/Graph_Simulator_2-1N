@@ -218,3 +218,44 @@ All automated checks were executed inside `/home/tyrone-teemer/Desktop/Graph_Sim
   1. Supersede or amend **ADR-005**, **ADR-007**, **ADR-011**, and **ADR-012** in `docs/decisions.md` (preserving historical decision rationale).
   2. Update canonical owning documents (`docs/spec.md`, `docs/design-system.md`, `docs/system-design.md`, `docs/ux-design.md`, `docs/plan.md`).
   3. Update `docs/tasks.md` with the approved production implementation tasks and retire/archive the experimental harness once production cutover completes.
+
+---
+
+## 8. Refinement Pass Findings & Verification (`2026-12-03`)
+
+Following independent visual review (`GO WITH REFINEMENTS`), a strictly bounded refinement pass was executed on `experiment/octilinear-routing-prototype` without altering the core routing architecture, canonical ADRs/specs, or protected production files.
+
+### 8.1 Root Causes & Refinements Applied
+
+1. **P0 — At-Grade Crossing Zone Capacity (`<= 3` Routes):**
+   - **Root Cause:** `MAX_AT_GRADE_CROSSING_BUNDLES` was `4`, and `prototypeScene.ts` drew double `#fef3c7` edge-boundary guide lines per route inside crossing pads, producing a dense 8-spoke starburst on `cross4`. Furthermore, `prototypeScene.ts` skipped rendering the Crossing Zone pad whenever `zone.resolution !== 'at_grade'`, which would omit the ground pad beneath an `overpass_fallback` bridge.
+   - **Refinement:** Lowered `MAX_AT_GRADE_CROSSING_BUNDLES` to `3` in `crossingZones.ts`, added `elevatedBundleKeys` / `groundBundleKeys` and `zoneHasAtGradeGroundCrossing()` so the 2–3 remaining ground routes underneath an `overpass_fallback` bridge retain a crisp octagonal Crossing Zone pad and trimmed curbs, and removed the redundant interior edge-boundary lines so crossing pads show only clean continuous centerlines. Deterministic elevation selection also checks 2D collision against existing elevated spans (`Pass 3` or earlier elevated zones).
+
+2. **P0 — Overpass Visual Clarity (Unselected Default View):**
+   - **Root Cause:** `EXP_Y_OVERPASS_DECK = 0.44` and `EXP_OVERPASS_THICK = 0.05` rendered too low and thin, with pale gray asphalt, no underside soffit, hollow ramps, and blind pier placement without checking ground-road clearance.
+   - **Refinement:** Raised `EXP_Y_OVERPASS_DECK` to `0.66` and `EXP_OVERPASS_THICK` to `0.14` in `prototypeScene.ts`; added a multi-part voxel bridge assembly (darker underside soffit `0x3a3733`, warm stone girder fascia `0x9e9585`, slate deck `0x6b6761`, stepped side parapets with coping caps, solid sloped ramp embankments, matching octagonal overpass bend caps, grounded under-bridge shadow band, and clearance-checked stone piers/abutments with footings).
+
+3. **P0 — L2 Plaque Collision & Occlusion Avoidance:**
+   - **Root Cause:** `labels.ts` used coarse `0.85u` sampling, circular separation instead of rectangular plaque AABB extents, allowed building/zone clearance to override plaque-to-plaque overlap (`star_k1_9` `A-C`/`A-D`), ignored overpass-over-ground crossing points (`k5` `C-E | 1`), and ignored perspective building roof occlusion (`town12`).
+   - **Refinement:** Added exact AABB plaque footprints (`plaqueHalfExtents`, `plaquesOverlap`, `boxIntersectsCircle`, `boxIntersectsAABB`), `0.45u` sampling, deterministic shortest-first route ordering, hard non-overlap / non-CrossingZone / non-building-lot constraints with explicit `unplacedEdgeIds` reporting, and soft scoring for perspective building-roof occlusion (`-Z` / `-X`), overpass crossings (`findOverpassGroundCrossings`), neighboring routes, and road bends.
+
+4. **P0 — K5 Crossing Classification Near Building D:**
+   - **Root Cause Investigation:** Inspected exact `k5 / B1` route coordinates. `B-D` was not an unclassified ground crossing — `C-E` (routed earlier) had placed an interior bend directly on `B-D`'s reserved perimeter launch node `(-3, 5)`, forcing `B-D` onto a Pass 3 full-route overpass whose ramp descended over `C-E`'s corner.
+   - **Refinement:** Reserved all bundles' `point` and `launchPoint` lattice nodes in `octilinearRouter.ts` (`blockedNode`), preventing routes from landing on or bending over another edge's driveway mouth. With launch nodes protected, `k5 / B1` now resolves `10/10` routes cleanly at grade across `4` properly classified Crossing Zones, and `intersectSegmentsStrict` in `crossingZones.ts` tightened `endpointMargin` to `1e-4`.
+
+5. **P0 — K3,3 Capacity Under `B2` (`40×28`):**
+   - **Root Cause Investigation:** On `B2`, `A-F` and `C-D` span `38 × 26` lattice steps with 3+ unavoidable crossings (`CROSSING_PENALTY = 32`). Unweighted A* (`f = g + h`) exhausted `MAX_ASTAR_EXPANSIONS = 3500` before reaching the goal, pushing `A-F` into Pass 3 (`overpass`) and blocking `C-D` on Pass 3 (`unresolved_capacity`).
+   - **Refinement:** Replaced the single fixed-budget loop in `searchOctilinearPath` with a deterministic two-stage A*: Stage 1 runs unweighted (`hWeight = 1.0`, `3500` expansions) with zero overhead on `B1`/`B3`; Stage 2 runs **only** if Stage 1 hit the expansion limit with a non-empty open set, using `hWeight = 1.35` and a chord-proportional budget `min(10000, max(4500, manhattan * 140))`. `k33` now resolves `9/9` routes cleanly on `B1`, `B2`, and `B3` while preserving honest `unresolved_capacity` diagnostics if physical space is genuinely exhausted.
+
+### 8.2 Refined Automated Verification & Chrome Stable Evidence
+
+- **`npm run typecheck`:** PASS (`0` errors).
+- **`npm run lint`:** PASS (`0` errors/warnings).
+- **`npm test`:** **PASS — 13/13 test files, 116/116 tests** (up from 112 baseline tests; added 4 regression tests covering the 3-route Crossing Zone cap, complete ground-crossing classification across all 17 fixtures, `K3,3`/`K5` across `B1`/`B2`/`B3` + `k33/B2` permutation determinism, L2 zero-overlap/zero-intrusion invariants across all 17 fixtures + determinism, and chunky overpass mesh generation + disposal).
+- **`npm run build`:** PASS (`dist/index.html` + `dist/prototype-routing.html`).
+- **Chrome Stable Evidence (`Google Chrome 158.0.8127.107`, `1440×900`):** Captured 21 refined screenshots (`R00_main_topbar_*_refined.png` + `R01`–`R19` in [`docs/experiments/octilinear-screenshots-refined/`](./octilinear-screenshots-refined/manifest-refined.json)), preserving all 69 original baseline screenshots untouched. Prototype runtime audit: **0 console errors, 0 WebGL warnings, 0 uncaught exceptions** across all 19 prototype shots.
+
+### 8.3 Remaining Limitations
+
+- On `town12` at `B1` (`34×24`), the `2.0u` N-S gap between adjacent `3.0×3.0` buildings leaves tight vertical clearance for `C-G | 3` in angled perspective (`48.8°`), where the tall `G` roof peak still slightly clips the bottom edge of the `C-G | 3` plaque (`B2` `40×28` eliminates this completely, with all `19/19` plaques 100% unobstructed).
+- `B2` remains an experimental candidate pending user selection between `B1`, `B2`, and `B3` during formal Change Control.

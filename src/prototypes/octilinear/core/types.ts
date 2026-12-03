@@ -229,6 +229,8 @@ export interface CrossingZone {
   readonly resolutionReason: string;
   readonly elevatedEdgeIds: readonly string[];
   readonly groundEdgeIds: readonly string[];
+  readonly elevatedBundleKeys: readonly string[];
+  readonly groundBundleKeys: readonly string[];
 }
 
 export interface ClearanceReport {

@@ -3,14 +3,28 @@ import { describe, expect, it, vi } from 'vitest';
 import { createDefaultAssetRegistry } from '../../../src/renderer/assets/AssetRegistry.ts';
 import { disposeRoadGroup, resolveRoadPickFromHits } from '../../../src/renderer/roads.ts';
 import {
+  addEdge,
+  addVertex,
+  createEmptyGraph,
+} from '../../../src/core/graph/index.ts';
+import {
   computeExperimentalOctilinearNetwork,
   getPrototypeFixture,
+  PROTOTYPE_FIXTURES,
+  type BoardPreset,
   type LabelStrategy,
 } from '../../../src/prototypes/octilinear/core/index.ts';
-import { computeExperimentalLabelPlacements } from '../../../src/prototypes/octilinear/renderer/labels.ts';
+import {
+  boxIntersectsAABB,
+  boxIntersectsCircle,
+  computeExperimentalLabelPlacements,
+  plaqueHalfExtents,
+  plaquesOverlap,
+} from '../../../src/prototypes/octilinear/renderer/labels.ts';
 import {
   createExperimentalHighlightGroup,
   createExperimentalOctilinearSceneGroup,
+  EXP_Y_OVERPASS_DECK,
 } from '../../../src/prototypes/octilinear/renderer/prototypeScene.ts';
 
 describe('T1.3c Experimental Renderer, Canonical Labels & Disposal', () => {
@@ -167,5 +181,130 @@ describe('T1.3c Experimental Renderer, Canonical Labels & Disposal', () => {
     expect(matSpies.length).toBeGreaterThan(20);
     for (const s of geoSpies) expect(s).toHaveBeenCalled();
     for (const s of matSpies) expect(s).toHaveBeenCalled();
+  });
+
+  it('places L2 plaques with zero plaque overlap, zero Crossing Zone intrusion, zero building-lot intrusion, and deterministic order across all 17 fixtures', () => {
+    for (const fixture of PROTOTYPE_FIXTURES) {
+      const boards: readonly BoardPreset[] =
+        fixture.id === 'k33' || fixture.id === 'town12' ? ['B1', 'B2'] : ['B1'];
+      for (const board of boards) {
+        const graph = fixture.build({
+          board,
+          buildingRotation: fixture.id === 'star_k1_9' ? 45 : 0,
+        });
+        const res = computeExperimentalOctilinearNetwork(graph, { envelope: 'W2', board });
+        const plan = computeExperimentalLabelPlacements(graph, res, 'L2');
+
+        expect(plan.unplacedEdgeIds, `${fixture.id}/${board} unplaced`).toHaveLength(0);
+        expect(plan.signposts, `${fixture.id}/${board} count`).toHaveLength(graph.edges.length);
+
+        const boxes = plan.signposts.map((s) => ({
+          edgeId: s.edgeId,
+          label: s.label,
+          x: s.x,
+          z: s.z,
+          ...plaqueHalfExtents(s.plaqueWidth),
+        }));
+
+        for (let i = 0; i < boxes.length; i++) {
+          const a = boxes[i]!;
+          expect(a.label).not.toContain('\u2194');
+          for (let j = i + 1; j < boxes.length; j++) {
+            const b = boxes[j]!;
+            expect(
+              plaquesOverlap(a, b),
+              `${fixture.id}/${board} plaques overlap: ${a.label} & ${b.label}`,
+            ).toBe(false);
+          }
+          for (const cz of res.crossingZones) {
+            expect(
+              boxIntersectsCircle(a.x, a.z, a.hx, a.hz, cz.center.x, cz.center.y, cz.radius + 0.2),
+              `${fixture.id}/${board} plaque ${a.label} intrudes CrossingZone ${cz.id}`,
+            ).toBe(false);
+          }
+          for (const v of graph.vertices) {
+            const lot = res.board.lotHalfExtent - 0.16;
+            expect(
+              boxIntersectsAABB(
+                a.x,
+                a.z,
+                a.hx,
+                a.hz,
+                v.position.x - lot,
+                v.position.x + lot,
+                v.position.y - lot,
+                v.position.y + lot,
+              ),
+              `${fixture.id}/${board} plaque ${a.label} overlaps building lot ${v.label}`,
+            ).toBe(false);
+          }
+        }
+      }
+    }
+
+    // Determinism check under reversed vertex & edge insertion order for star_k1_9
+    const base = getPrototypeFixture('star_k1_9').build({ board: 'B1', buildingRotation: 45 });
+    const basePlan = computeExperimentalLabelPlacements(
+      base,
+      computeExperimentalOctilinearNetwork(base, { envelope: 'W2', board: 'B1' }),
+      'L2',
+    );
+    let rev = createEmptyGraph(base.settings);
+    const idMap = new Map<string, string>();
+    for (const v of [...base.vertices].reverse()) {
+      const r = addVertex(rev, {
+        position: v.position,
+        label: v.label,
+        buildingStyleId: v.buildingStyleId,
+        orientation: v.orientation,
+      });
+      if (!r.ok) throw new Error(r.message);
+      rev = r.graph;
+      idMap.set(v.id, r.value.id);
+    }
+    for (const e of [...base.edges].reverse()) {
+      const r = addEdge(rev, {
+        sourceId: idMap.get(e.sourceId)!,
+        targetId: idMap.get(e.targetId)!,
+        weight: e.weight,
+      });
+      if (!r.ok) throw new Error(r.message);
+      rev = r.graph;
+    }
+    const revPlan = computeExperimentalLabelPlacements(
+      rev,
+      computeExperimentalOctilinearNetwork(rev, { envelope: 'W2', board: 'B1' }),
+      'L2',
+    );
+    const norm = (p: typeof basePlan) =>
+      p.signposts
+        .map((s) => `${s.label}@${s.x.toFixed(2)},${s.z.toFixed(2)}`)
+        .sort();
+    expect(norm(revPlan)).toEqual(norm(basePlan));
+  });
+
+  it('renders chunky elevated overpass decks, ramps, and clean disposal on cross4 and cross5', () => {
+    for (const fid of ['cross4', 'cross5'] as const) {
+      const graph = getPrototypeFixture(fid).build({ board: 'B1' });
+      const res = computeExperimentalOctilinearNetwork(graph, { envelope: 'W2', board: 'B1' });
+      const built = createExperimentalOctilinearSceneGroup(graph, res, 'L2');
+
+      let elevatedDeckMeshes = 0;
+      let rampMeshes = 0;
+      built.group.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          if (obj.userData?.selectableKind === 'overpass_deck' && obj.position.y >= EXP_Y_OVERPASS_DECK) {
+            elevatedDeckMeshes += 1;
+          }
+          if (obj.name.startsWith('exp_ramp_')) {
+            rampMeshes += 1;
+          }
+        }
+      });
+
+      expect(elevatedDeckMeshes, `${fid} elevated deck meshes`).toBeGreaterThan(0);
+      expect(rampMeshes, `${fid} ramp meshes`).toBeGreaterThanOrEqual(2);
+      disposeRoadGroup(built.group);
+    }
   });
 });

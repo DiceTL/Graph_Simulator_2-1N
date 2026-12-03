@@ -6,6 +6,7 @@ import {
   intersectSegmentsStrict,
   pointKey,
   pointToSegmentDistance,
+  segmentToSegmentDistance,
 } from './geometry.ts';
 import type {
   CrossingIntersectionPoint,
@@ -16,10 +17,10 @@ import type {
   RoadEnvelopeSpec,
 } from './types.ts';
 
-export const MAX_AT_GRADE_CROSSING_BUNDLES = 4;
+export const MAX_AT_GRADE_CROSSING_BUNDLES = 3;
 export const MAX_AT_GRADE_CLUSTER_SPAN = 1.6;
-export const OVERPASS_RAMP_LENGTH = 0.85;
-export const OVERPASS_DECK_MARGIN = 0.55;
+export const OVERPASS_RAMP_LENGTH = 1.0;
+export const OVERPASS_DECK_MARGIN = 0.65;
 
 export interface RawRoutedBundle {
   readonly bundleKey: string;
@@ -277,7 +278,7 @@ export function resolveCrossingZones(
     for (let j = i + 1; j < groundSegments.length; j++) {
       const b = groundSegments[j]!;
       if (a.bundleKey === b.bundleKey) continue;
-      const hit = intersectSegmentsStrict(a.p0, a.p1, b.p0, b.p1, 1e-3);
+      const hit = intersectSegmentsStrict(a.p0, a.p1, b.p0, b.p1, 1e-4);
       if (!hit) continue;
       rawIntersections.push({
         point: hit.point,
@@ -371,6 +372,19 @@ export function resolveCrossingZones(
     clusters.push(cluster);
   }
 
+  // Pre-seed elevated spans with Pass 3 full-route overpasses so Crossing Zone elevation avoids 2D deck collisions
+  const existingElevatedSpans: Array<{ readonly bundleKey: string; readonly p0: Point2D; readonly p1: Point2D }> = [];
+  for (const b of bundles) {
+    if (b.elevation !== 'overpass') continue;
+    for (let i = 0; i < b.waypoints.length - 1; i++) {
+      const p0 = b.waypoints[i]!;
+      const p1 = b.waypoints[i + 1]!;
+      if (dist2D(p0, p1) > 1e-5) {
+        existingElevatedSpans.push({ bundleKey: b.bundleKey, p0, p1 });
+      }
+    }
+  }
+
   // Track elevated crossing points per bundle (for overpass fallback) and crossingZoneIds per edge
   const elevatedPointsByBundle = new Map<string, Point2D[]>();
   const zoneIdsByBundle = new Map<string, Set<string>>();
@@ -416,23 +430,42 @@ export function resolveCrossingZones(
     const needsFallback = exceedsRouteCap || exceedsSpanCap;
 
     const elevatedBundles = new Set<string>();
-    let resolutionReason = 'Compact <= 4-route crossing with clear straight-through continuity.';
+    let resolutionReason = 'Compact <= 3-route crossing with clear straight-through continuity.';
 
+    const remainingBundles = new Set(allBundleKeys);
     if (needsFallback) {
       resolutionReason = exceedsRouteCap
         ? `Cluster has ${allBundleKeys.length} crossing routes (> ${MAX_AT_GRADE_CROSSING_BUNDLES} at-grade cap); promoted overflow route(s) to overpass.`
         : `Cluster span (${maxSpan.toFixed(2)}u) exceeds compact at-grade limit (${MAX_AT_GRADE_CLUSTER_SPAN}u); promoted crossing route(s) to overpass.`;
 
       // Geometry-only deterministic elevation selection:
-      // 1. Find the densest single intersection core (e.g., the 4-way center in cross5).
-      // 2. Prefer elevating outlier/parallel-shifted bundles that do not pass through that core,
-      //    then longest unobstructed straight run, breaking ties strictly by coordinate-based bundleKey.
+      // 1. Prefer candidates whose local elevated span does not collide in 2D with an existing overpass.
+      // 2. Prefer elevating outlier/parallel-shifted bundles that do not pass through the densest core.
+      // 3. Prefer bundles participating in more cluster intersection points, breaking ties by canonical bundleKey.
       const sortedPtsByDensity = [...cluster].sort(
         (a, b) => b.bundleKeys.length - a.bundleKeys.length || comparePoints(a.point, b.point),
       );
       const coreBundles = new Set(sortedPtsByDensity[0]?.bundleKeys ?? []);
 
-      const remainingBundles = new Set(allBundleKeys);
+      const hasElevatedCollision = (bk: string): boolean => {
+        const b = bundleByKey.get(bk);
+        if (!b) return false;
+        const pts = cluster.filter((pt) => pt.bundleKeys.includes(bk)).map((pt) => pt.point);
+        if (pts.length === 0) return false;
+        const segs = buildSegmentsWithOverpassSpans(b.waypoints, 'ground', pts).filter(
+          (s) => s.elevation === 'overpass',
+        );
+        for (const s of segs) {
+          for (const ex of existingElevatedSpans) {
+            if (ex.bundleKey === bk) continue;
+            if (segmentToSegmentDistance(s.p0, s.p1, ex.p0, ex.p1) < 0.45) {
+              return true;
+            }
+          }
+        }
+        return false;
+      };
+
       const countRemainingSpan = (): number => {
         const activePts = cluster.filter((pt) => {
           const active = pt.bundleKeys.filter((bk) => remainingBundles.has(bk));
@@ -457,10 +490,12 @@ export function resolveCrossingZones(
         countRemainingSpan() > MAX_AT_GRADE_CLUSTER_SPAN
       ) {
         const candidates = [...remainingBundles].sort((a, b) => {
+          const aColl = hasElevatedCollision(a) ? 1 : 0;
+          const bColl = hasElevatedCollision(b) ? 1 : 0;
+          if (aColl !== bColl) return aColl - bColl;
           const aInCore = coreBundles.has(a) ? 1 : 0;
           const bInCore = coreBundles.has(b) ? 1 : 0;
           if (aInCore !== bInCore) return aInCore - bInCore; // Elevate non-core shifted tracks first
-          // Count how many cluster intersection points this bundle participates in
           const aPts = cluster.filter((pt) => pt.bundleKeys.includes(a)).length;
           const bPts = cluster.filter((pt) => pt.bundleKeys.includes(b)).length;
           if (aPts !== bPts) return bPts - aPts;
@@ -472,7 +507,6 @@ export function resolveCrossingZones(
         remainingBundles.delete(pick);
         elevatedBundles.add(pick);
 
-        // Record every intersection point where this elevated bundle crosses a remaining bundle
         const list = elevatedPointsByBundle.get(pick) ?? [];
         for (const pt of cluster) {
           if (pt.bundleKeys.includes(pick)) {
@@ -480,6 +514,16 @@ export function resolveCrossingZones(
           }
         }
         elevatedPointsByBundle.set(pick, list);
+
+        const pickedBundle = bundleByKey.get(pick);
+        if (pickedBundle) {
+          const segs = buildSegmentsWithOverpassSpans(pickedBundle.waypoints, 'ground', list).filter(
+            (s) => s.elevation === 'overpass',
+          );
+          for (const s of segs) {
+            existingElevatedSpans.push({ bundleKey: pick, p0: s.p0, p1: s.p1 });
+          }
+        }
       }
     }
 
@@ -520,6 +564,8 @@ export function resolveCrossingZones(
       resolutionReason,
       elevatedEdgeIds: elevatedEdgeIds.sort(),
       groundEdgeIds: groundEdgeIds.sort(),
+      elevatedBundleKeys: [...elevatedBundles].sort(),
+      groundBundleKeys: [...remainingBundles].sort(),
     });
   }
 
@@ -562,4 +608,56 @@ export function resolveCrossingZones(
     updatedRoutes,
     pairwiseIntersectionCount: rawIntersections.length,
   };
+}
+
+/**
+ * Returns true iff at least two remaining ground bundles intersect at grade inside `zone`
+ * (including `overpass_fallback` zones where 2–3 ground routes still cross underneath an elevated route).
+ */
+export function zoneHasAtGradeGroundCrossing(zone: CrossingZone): boolean {
+  const groundSet = new Set(zone.groundBundleKeys);
+  return zone.intersections.some(
+    (pt) => pt.bundleKeys.filter((bk) => groundSet.has(bk)).length >= 2,
+  );
+}
+
+/**
+ * Find all deduplicated geometric intersection points where an elevated overpass segment
+ * crosses a ground-level segment of a distinct bundle.
+ */
+export function findOverpassGroundCrossings(routes: readonly OctilinearRoute[]): Point2D[] {
+  const seen = new Set<string>();
+  const out: Point2D[] = [];
+  const groundSegs: Array<{ readonly bundleKey: string; readonly p0: Point2D; readonly p1: Point2D }> = [];
+  const overSegs: Array<{ readonly bundleKey: string; readonly p0: Point2D; readonly p1: Point2D }> = [];
+
+  for (const r of routes) {
+    if (r.status === 'unresolved_capacity') continue;
+    for (const s of r.segments) {
+      if (s.elevation === 'ground') {
+        groundSegs.push({ bundleKey: r.bundleKey, p0: s.p0, p1: s.p1 });
+      } else {
+        overSegs.push({ bundleKey: r.bundleKey, p0: s.p0, p1: s.p1 });
+      }
+    }
+  }
+
+  for (const ov of overSegs) {
+    for (const gr of groundSegs) {
+      if (ov.bundleKey === gr.bundleKey) continue;
+      const hit = intersectSegmentsStrict(ov.p0, ov.p1, gr.p0, gr.p1, -1e-4);
+      if (!hit) continue;
+      const key = `${Math.round(hit.point.x * 20)},${Math.round(hit.point.y * 20)}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push({
+          x: Number(hit.point.x.toFixed(4)),
+          y: Number(hit.point.y.toFixed(4)),
+        });
+      }
+    }
+  }
+
+  out.sort(comparePoints);
+  return out;
 }

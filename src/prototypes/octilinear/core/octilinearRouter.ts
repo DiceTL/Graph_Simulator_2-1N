@@ -349,6 +349,8 @@ function searchOctilinearPath(
   obstacles: readonly BuildingObstacle[],
   spatialIndex: SegmentSpatialIndex,
   bounds: LatticeBounds,
+  reservedAttachments: readonly PerimeterAttachment[],
+  currentBundleKey: string,
 ): Point2D[] | null {
   const halfWidth = trackWidth / 2;
   const startNode = !segmentHitsAnyBuilding(startAtt.point, startAtt.launchPoint, halfWidth, obstacles)
@@ -411,130 +413,180 @@ function searchOctilinearPath(
       }
     }
   }
+  // Reserve other bundles' perimeter attachment and launch nodes so routes never bend over another driveway mouth
+  const markReserved = (pt: Point2D) => {
+    const lat = toLattice(pt);
+    if (lat.ix < bounds.minIx || lat.ix > bounds.maxIx || lat.iz < bounds.minIz || lat.iz > bounds.maxIz) {
+      return;
+    }
+    blockedNode[(lat.ix - bounds.minIx) * spanZ + (lat.iz - bounds.minIz)] = 1;
+  };
+  for (const att of reservedAttachments) {
+    if (att.bundleKey === currentBundleKey) continue;
+    markReserved(att.point);
+    markReserved(att.launchPoint);
+  }
+
   // Never block the bundle's own start/end launch nodes
   blockedNode[(sLat.ix - bounds.minIx) * spanZ + (sLat.iz - bounds.minIz)] = 0;
   blockedNode[(eLat.ix - bounds.minIx) * spanZ + (eLat.iz - bounds.minIz)] = 0;
 
-  const open = new OctMinHeap();
-  const bestG = new Map<string, number>();
-  const cameFrom = new Map<
-    string,
-    { readonly ix: number; readonly iz: number; readonly dir: OctDir | -1; readonly lock: 0 | 1 }
-  >();
-
   const stateKey = (ix: number, iz: number, dir: OctDir | -1, lock: 0 | 1): string =>
     `${ix},${iz},${dir},${lock}`;
 
-  const h0 = octileHeuristic(sLat.ix, sLat.iz, eLat.ix, eLat.iz);
-  open.push({ f: h0, g: 0, h: h0, ix: sLat.ix, iz: sLat.iz, dir: startDir, lockStraight: 0 });
-  bestG.set(stateKey(sLat.ix, sLat.iz, startDir, 0), 0);
+  const runAStar = (
+    hWeight: number,
+    maxExpansions: number,
+  ): { readonly path: Point2D[] | null; readonly exhaustedBudget: boolean } => {
+    const open = new OctMinHeap();
+    const bestG = new Map<string, number>();
+    const cameFrom = new Map<
+      string,
+      { readonly ix: number; readonly iz: number; readonly dir: OctDir | -1; readonly lock: 0 | 1 }
+    >();
 
-  let expansions = 0;
+    const h0 = octileHeuristic(sLat.ix, sLat.iz, eLat.ix, eLat.iz);
+    open.push({
+      f: Math.round(h0 * hWeight),
+      g: 0,
+      h: h0,
+      ix: sLat.ix,
+      iz: sLat.iz,
+      dir: startDir,
+      lockStraight: 0,
+    });
+    bestG.set(stateKey(sLat.ix, sLat.iz, startDir, 0), 0);
 
-  while (open.length > 0 && expansions < MAX_ASTAR_EXPANSIONS) {
-    const cur = open.pop()!;
-    expansions += 1;
+    let expansions = 0;
 
-    if (cur.ix === eLat.ix && cur.iz === eLat.iz) {
-      // Ensure arrival does not leave us locked on top of a crossing without straight clearance
-      const raw: Point2D[] = [];
-      let cx = cur.ix;
-      let cz = cur.iz;
-      let cdir: OctDir | -1 = cur.dir;
-      let clock: 0 | 1 = cur.lockStraight;
-      raw.push(fromLattice(cx, cz));
-      while (true) {
-        const parent = cameFrom.get(stateKey(cx, cz, cdir, clock));
-        if (!parent) break;
-        cx = parent.ix;
-        cz = parent.iz;
-        cdir = parent.dir;
-        clock = parent.lock;
+    while (open.length > 0 && expansions < maxExpansions) {
+      const cur = open.pop()!;
+      expansions += 1;
+
+      if (cur.ix === eLat.ix && cur.iz === eLat.iz) {
+        const raw: Point2D[] = [];
+        let cx = cur.ix;
+        let cz = cur.iz;
+        let cdir: OctDir | -1 = cur.dir;
+        let clock: 0 | 1 = cur.lockStraight;
         raw.push(fromLattice(cx, cz));
-      }
-      raw.reverse();
-      return simplifyOctilinearWaypoints([startAtt.point, ...raw, endAtt.point]);
-    }
-
-    const curKey = stateKey(cur.ix, cur.iz, cur.dir, cur.lockStraight);
-    const recG = bestG.get(curKey);
-    if (recG !== undefined && recG < cur.g) continue;
-
-    const p0 = fromLattice(cur.ix, cur.iz);
-
-    for (let d = 0; d < 8; d++) {
-      const nextDir = d as OctDir;
-      if (cur.dir !== -1) {
-        const stepAngle = angleStepsBetween(cur.dir, nextDir);
-        if (stepAngle >= 3) continue; // Disallow 135° hairpin turns and 180° reversals
-        if (cur.lockStraight === 1 && nextDir !== cur.dir) continue;
-      }
-
-      const nix = cur.ix + OCT_DX[nextDir]!;
-      const niz = cur.iz + OCT_DZ[nextDir]!;
-      if (nix < bounds.minIx || nix > bounds.maxIx || niz < bounds.minIz || niz > bounds.maxIz) {
-        continue;
-      }
-
-      if (blockedNode[(nix - bounds.minIx) * spanZ + (niz - bounds.minIz)] === 1) {
-        continue;
-      }
-      const p1 = fromLattice(nix, niz);
-      if (OCT_DX[nextDir] !== 0 && OCT_DZ[nextDir] !== 0) {
-        // For 45° diagonal steps, verify midpoint doesn't clip a building lot corner
-        const midX = (p0.x + p1.x) * 0.5;
-        const midY = (p0.y + p1.y) * 0.5;
-        let clipped = false;
-        for (const obs of obstacles) {
-          const ext = obs.lotHalfExtent + halfMargin;
-          if (Math.abs(midX - obs.center.x) <= ext && Math.abs(midY - obs.center.y) <= ext) {
-            clipped = true;
-            break;
-          }
+        while (true) {
+          const parent = cameFrom.get(stateKey(cx, cz, cdir, clock));
+          if (!parent) break;
+          cx = parent.ix;
+          cz = parent.iz;
+          cdir = parent.dir;
+          clock = parent.lock;
+          raw.push(fromLattice(cx, cz));
         }
-        if (clipped) continue;
+        raw.reverse();
+        return {
+          path: simplifyOctilinearWaypoints([startAtt.point, ...raw, endAtt.point]),
+          exhaustedBudget: false,
+        };
       }
 
-      const evalRes = evaluateStepClearance(
-        p0,
-        p1,
-        nextDir,
-        cur.dir,
-        trackWidth,
-        minGap,
-        elevation,
-        spatialIndex,
-        startNode,
-        endNode,
-      );
-      if (!evalRes.allowed) continue;
+      const curKey = stateKey(cur.ix, cur.iz, cur.dir, cur.lockStraight);
+      const recG = bestG.get(curKey);
+      if (recG !== undefined && recG < cur.g) continue;
 
-      let stepCost = OCT_STEP_COST[nextDir]! + evalRes.extraCost;
-      if (cur.dir !== -1 && cur.dir !== nextDir) {
-        const ang = angleStepsBetween(cur.dir, nextDir);
-        stepCost += ang === 1 ? TURN_45_PENALTY : TURN_90_PENALTY;
+      const p0 = fromLattice(cur.ix, cur.iz);
+
+      for (let d = 0; d < 8; d++) {
+        const nextDir = d as OctDir;
+        if (cur.dir !== -1) {
+          const stepAngle = angleStepsBetween(cur.dir, nextDir);
+          if (stepAngle >= 3) continue; // Disallow 135° hairpin turns and 180° reversals
+          if (cur.lockStraight === 1 && nextDir !== cur.dir) continue;
+        }
+
+        const nix = cur.ix + OCT_DX[nextDir]!;
+        const niz = cur.iz + OCT_DZ[nextDir]!;
+        if (nix < bounds.minIx || nix > bounds.maxIx || niz < bounds.minIz || niz > bounds.maxIz) {
+          continue;
+        }
+
+        if (blockedNode[(nix - bounds.minIx) * spanZ + (niz - bounds.minIz)] === 1) {
+          continue;
+        }
+        const p1 = fromLattice(nix, niz);
+        if (OCT_DX[nextDir] !== 0 && OCT_DZ[nextDir] !== 0) {
+          // For 45° diagonal steps, verify midpoint doesn't clip a building lot corner
+          const midX = (p0.x + p1.x) * 0.5;
+          const midY = (p0.y + p1.y) * 0.5;
+          let clipped = false;
+          for (const obs of obstacles) {
+            const ext = obs.lotHalfExtent + halfMargin;
+            if (Math.abs(midX - obs.center.x) <= ext && Math.abs(midY - obs.center.y) <= ext) {
+              clipped = true;
+              break;
+            }
+          }
+          if (clipped) continue;
+        }
+
+        const evalRes = evaluateStepClearance(
+          p0,
+          p1,
+          nextDir,
+          cur.dir,
+          trackWidth,
+          minGap,
+          elevation,
+          spatialIndex,
+          startNode,
+          endNode,
+        );
+        if (!evalRes.allowed) continue;
+
+        let stepCost = OCT_STEP_COST[nextDir]! + evalRes.extraCost;
+        if (cur.dir !== -1 && cur.dir !== nextDir) {
+          const ang = angleStepsBetween(cur.dir, nextDir);
+          stepCost += ang === 1 ? TURN_45_PENALTY : TURN_90_PENALTY;
+        }
+        // Small alignment bonus when arriving at goal along clean inward normal
+        if (nix === eLat.ix && niz === eLat.iz && nextDir !== goalInDir) {
+          const endAng = angleStepsBetween(nextDir, goalInDir);
+          if (endAng >= 3) continue;
+          stepCost += endAng === 1 ? TURN_45_PENALTY : TURN_90_PENALTY;
+        }
+
+        const nextLock: 0 | 1 = evalRes.lockNextStraight ? 1 : 0;
+        const ng = cur.g + stepCost;
+        const nk = stateKey(nix, niz, nextDir, nextLock);
+        const prevBest = bestG.get(nk);
+        if (prevBest !== undefined && prevBest <= ng) continue;
+
+        bestG.set(nk, ng);
+        cameFrom.set(nk, { ix: cur.ix, iz: cur.iz, dir: cur.dir, lock: cur.lockStraight });
+        const nh = octileHeuristic(nix, niz, eLat.ix, eLat.iz);
+        open.push({
+          f: ng + Math.round(nh * hWeight),
+          g: ng,
+          h: nh,
+          ix: nix,
+          iz: niz,
+          dir: nextDir,
+          lockStraight: nextLock,
+        });
       }
-      // Small alignment bonus when arriving at goal along clean inward normal
-      if (nix === eLat.ix && niz === eLat.iz && nextDir !== goalInDir) {
-        const endAng = angleStepsBetween(nextDir, goalInDir);
-        if (endAng >= 3) continue;
-        stepCost += endAng === 1 ? TURN_45_PENALTY : TURN_90_PENALTY;
-      }
-
-      const nextLock: 0 | 1 = evalRes.lockNextStraight ? 1 : 0;
-      const ng = cur.g + stepCost;
-      const nk = stateKey(nix, niz, nextDir, nextLock);
-      const prevBest = bestG.get(nk);
-      if (prevBest !== undefined && prevBest <= ng) continue;
-
-      bestG.set(nk, ng);
-      cameFrom.set(nk, { ix: cur.ix, iz: cur.iz, dir: cur.dir, lock: cur.lockStraight });
-      const nh = octileHeuristic(nix, niz, eLat.ix, eLat.iz);
-      open.push({ f: ng + nh, g: ng, h: nh, ix: nix, iz: niz, dir: nextDir, lockStraight: nextLock });
     }
+
+    return {
+      path: null,
+      exhaustedBudget: open.length > 0 && expansions >= maxExpansions,
+    };
+  };
+
+  const stage1 = runAStar(1.0, MAX_ASTAR_EXPANSIONS);
+  if (stage1.path || !stage1.exhaustedBudget) {
+    return stage1.path;
   }
 
-  return null;
+  // Stage 2: only runs when Stage 1 hit the expansion limit on long-chord boards (e.g. B2)
+  const manhattan = Math.abs(sLat.ix - eLat.ix) + Math.abs(sLat.iz - eLat.iz);
+  const stage2Budget = Math.min(10000, Math.max(4500, manhattan * 140));
+  return runAStar(1.35, stage2Budget).path;
 }
 
 interface InternalBundle {
@@ -692,6 +744,10 @@ export function computeExperimentalOctilinearNetwork(
   }));
 
   // 5. Route each bundle independently with strict non-merging metric clearance reservation
+  const allAttachments: PerimeterAttachment[] = [];
+  for (const perim of perimeters) {
+    allAttachments.push(...perim.attachments);
+  }
   const spatialIndex = new SegmentSpatialIndex();
   const rawBundles: RawRoutedBundle[] = [];
   const initialRoutes: OctilinearRoute[] = [];
@@ -738,6 +794,8 @@ export function computeExperimentalOctilinearNetwork(
         obstacles,
         spatialIndex,
         bounds,
+        allAttachments,
+        bundle.bundleKey,
       );
     }
 
@@ -752,6 +810,8 @@ export function computeExperimentalOctilinearNetwork(
         obstacles,
         spatialIndex,
         bounds,
+        allAttachments,
+        bundle.bundleKey,
       );
       if (chosenPath) {
         status = 'narrowed';
@@ -775,6 +835,8 @@ export function computeExperimentalOctilinearNetwork(
         obstacles,
         spatialIndex,
         bounds,
+        allAttachments,
+        bundle.bundleKey,
       );
       if (chosenPath) {
         status = 'grade_separated';
