@@ -1,6 +1,8 @@
 # Experimental Prototype Specification & Findings — Octilinear Non-Merging Routing, Crossing Zones & Adaptive Perimeter (`T1.3c`)
 
-> **STATUS: EXPERIMENTAL — NOT AN APPROVED CANONICAL SPECIFICATION**
+> **STATUS: Visually accepted experimental prototype — not adopted as canonical production architecture.**
+>
+> The user has visually accepted the `T1.3c` experimental prototype with final configuration **`W3 / B3 / L2`** and has **ended `T1.3c` iteration**. No further refinement is authorized.
 >
 > This document lives under `docs/experiments/` to keep experimental prototype parameters, hypotheses, and empirical findings strictly separated from Graph World's accepted canonical documentation (`docs/spec.md`, `docs/design-system.md`, `docs/system-design.md`, `docs/decisions.md`, `schemas/project.schema.json`).
 >
@@ -9,7 +11,35 @@
 > - Conflicts with **ADR-011** (orthogonal main road network, 4 local access sides rotating with `vertex.orientation`).
 > - Touches open visual tuning tokens in **ADR-007** and resting-label placement heuristics in **ADR-012** (canonical notation `A – B | 5`, `A → B | 5`, `A – B`, `A → B`, never `↔`, is strictly preserved).
 >
-> **Governance Rule:** Canonical ADRs and specifications will **not** be updated unless the user reviews the completed automated and visual evidence below and explicitly authorizes a follow-up Change Control documentation stage.
+> **Governance Rule:** Canonical ADRs and specifications are **not** amended by this prototype's visual acceptance. Any future production adoption requires a separate formal Change Control proposal: ADR review, owning-spec updates, architecture reconciliation, sequenced implementation tasks, and explicit user authorization.
+
+---
+
+## 0. Original Motivation, Problem Statement & Architectural Proposals
+
+### 0.1 Educational Purpose & Observed Concerns
+Graph World is an educational graph simulator presented as a miniature voxel-inspired town where buildings represent vertices and roads represent edges. Its physical layout must help a student understand the logical graph by looking at the town: every logical edge should be independently traceable from source to target, crossings should not imply false connectivity, and equivalent graphs should produce reproducible layouts.
+
+During inspection and visual evaluation of the existing production routing and rendering direction, several graph-communication concerns motivated this controlled experiment:
+- **Traceability in dense layouts:** Representative layouts—including $K_4$/planar $K_4$, $K_{3,3}$, $K_5$, dense layouts, and a 6-vertex / 11-edge case—raised concerns that crowded arrangements, shared road corridors, common trunks, or merged branches could make physically distinct logical edges look like one connection in the default unselected view.
+- **Order sensitivity:** Equivalent graphs needed to be evaluated against edge-insertion order and vertex-creation order so that layouts do not shift merely due to creation history.
+- **Orthogonal-only routing & false junctions:** The existing direction was principally orthogonal; the project wanted to evaluate genuine 45° diagonal movement within an octilinear model and ensure physical crossings never resemble graph junctions or imply turnability between unrelated edges.
+- **High-degree access & building rotation:** High-degree vertices raised the question of allocating many distinct attachments without capping graph degree at eight routing directions, while keeping building rotation aesthetic rather than rotating road attachment allocations.
+
+*(Epistemic note: These points record the original visual observations and hypotheses that motivated `T1.3c`; they are not claimed as proven production defects beyond what source inspection and tests establish.)*
+
+### 0.2 Topology vs. Physical Geometry
+The experiment enforced a strict separation:
+- **`GraphData` defines topology** (which vertices, edges, directions, and weights exist).
+- **Road geometry represents topology** and may be rebuilt without altering connectivity.
+- **Physical proximity is not adjacency:** touching pavement, crossing roads, shared regions, or nearby buildings never create a logical relationship.
+
+### 0.3 Original Architectural Proposals Evaluated
+1. **Octilinear one-edge-one-route routing:** Each logical edge owns a separate route on a `0.50`-unit internal lattice (grouped into `1.00`-unit visible macro tiles) with genuine orthogonal and 45° diagonal segments, geometry-only canonical ordering, zero shared trunks/stubs/branches between distinct non-reciprocal edges, and adjacent opposing lanes (with independent identities, picking, labels, and highlights) for reciprocal directed pairs.
+2. **Physical-capacity escalation & honest failure:** Escalate via denser individual perimeter attachments, expanded usable sides, narrowed routes retaining visible separation, parallel tracks/detours, and explicit grade separation; if no valid physical arrangement exists, keep the logical edge in `GraphData` and report `'unresolved_capacity'` with diagnostics rather than silently merging corridors.
+3. **Physical Crossing Zones:** Treat at-grade intersections as physical Crossing Zones (later capped at at most three routes, with explicit overpass fallback above capacity) that preserve straight-through continuity and independent picking/highlighting without central junction markers or turn cues.
+4. **Adaptive, rotation-invariant building access perimeter:** Allocate distinct per-edge attachments around actual 6-building, 8-orientation mesh bounds (including roof/eave overhangs) without unused ring roads or rotating attachments when the building rotates aesthetically.
+5. **Independent selection, highlighting & canonical labels:** Keep every logical edge independently pickable and highlightable through crossings, overpasses, and reciprocal lanes, while comparing `L1`, `L2`, and `L3` label strategies using unchanged ADR-012 notation.
 
 ---
 
@@ -302,10 +332,21 @@ All measurements on `B3` (`34×24` board, `2.6u` buildings, `lotHalfExtent = 1.9
 | `congested_fallback` | `W3/B3/L2` | `5 / 1 / 0` | `7 (1)` | `5.0000u` (`4.4000u`) | `241.2` |
 | `congested_fallback` | `W2/B3/L2` | `5 / 1 / 0` | `7 (1)` | `5.0000u` (`4.5000u`) | `222.9` |
 
-### 9.3 Final Experimental Recommendation & Deferred Enhancement
+### 9.3 Historical Recommendation vs. Final User Decision, Caveats & Closeout Verification
 
-- **Recommended Balanced Default: `W2/B3/L2`** (`0.50u` road envelope, `34×24` board with `2.6u` buildings, `L2` one-plaque-per-edge). `B3` resolves the `town12` perspective `C-G | 3` roof-occlusion issue seen on `B1` while keeping the compact `34×24` diorama footprint, and `W2` provides `0.2071u` rendered outer-curb separation on `0.7071u` parallel diagonal corridors (`~2×` `W3`'s `0.1071u`), making dense graphs (`narrow_corridor_stress`, `k6`) noticeably easier to visually separate.
-- **Viable Alternative: `W3/B3/L2`** (`0.60u` road envelope) passes every capacity, 3D-clearance, and L2-label check with `0` regressions and gives stronger road visual weight on sparser town layouts (`town12`), at the tradeoff of tighter `0.1071u` diagonal curb gaps in dense parallel corridors.
-- **Deferred Visual Enhancement (Not Implemented):** A chamfered/octagonal access perimeter (clipping the four corners of the square perimeter) was proposed by the user and explicitly deferred. The current square perimeter already supports diagonal approaches and `>=12`-degree vertices; chamfered perimeters remain a possible later visual enhancement without reopening the routing architecture.
-- **Remaining Limitations:** On `town12` (`B3`) in angled `48.8°` perspective, the far-right `D–H | 5` plaque sits partially behind building `H`'s roof peak due to the fixed camera angle (though `19/19` plaques are placed with `0` collisions in 2D).
-- **Stage 2 Verification:** `npm run typecheck` PASS; `npm run lint` PASS; `npm test` PASS (`13/13` files, `125/125` tests, up from `116`); `npm run build` PASS; Chrome Stable (`Google Chrome 158.0.8127.107`, `1440×900`) captured 13 final screenshots (`F01`–`F13`) in [`docs/experiments/octilinear-screenshots-final/`](./octilinear-screenshots-final/manifest-final.json) with `0` JS/WebGL errors (`1` initial `/favicon.ico` 404 on `F01`, `0` warnings).
+- **Historical Recommendation (Superseded):** During Stage 2 evaluation, **`W2/B3/L2`** (`0.50u` road envelope, `34×24` board with `2.6u` buildings, `L2` one-plaque-per-edge) was recorded as the recommended balanced default due to its wider `0.2071u` diagonal curb gap, while **`W3/B3/L2`** (`0.60u` road envelope) was noted as a viable alternative with stronger road visual weight. **That historical `W2` recommendation is superseded for this accepted prototype by the user's final `W3 / B3 / L2` decision.**
+- **Final Accepted Experimental Decisions (`T1.3c` Complete):**
+  - **Selected configuration:** **`W3 / B3 / L2`** (now also set as the default in `OctilinearPrototypeApp.tsx` via Stage 2 commit `68deb68`).
+  - **Crossing Zone capacity:** Maximum **3** routes in an at-grade Crossing Zone; higher congestion uses explicit overpass fallback.
+  - **Route identity:** Strict independent non-merging route identity per logical edge (reciprocal directed pairs use adjacent opposing lanes with independent identities).
+  - **Label strategy:** **`L2`** (one canonical ADR-012 signpost per edge on a clear non-crossing segment).
+  - **Deferred enhancement:** A chamfered/octagonal access perimeter (clipping the four corners of the square perimeter) remains explicitly deferred and was not implemented.
+  - **Iteration status:** The user has ended `T1.3c` iteration; no further refinement is authorized.
+- **Retained Visual Limitation (`town12` `B3` Perspective):** On `town12` (`B3`) in angled `48.8°` perspective, the far-right `D–H | 5` plaque sits partially obscured by building `H`'s roof peak due to the fixed camera angle, even though 2D placement reports `19/19` plaques placed with `0` 2D collisions.
+- **Fixture Coordinate History Caveat (`congested_fallback`):** The earlier `congested_fallback` fixture placed `D(-5, 9)` and `H(-7, 9)` (alongside tightly spaced neighbors), which caused building/lot/access-perimeter overlap. The final visual fixture was repositioned to `>= 5.0u` minimum pairwise Chebyshev spacing while preserving congestion and overpass fallback. The original problematic coordinates are **not** preserved as a separate regression test in the current suite.
+- **Stage 2 & Local `main` Integration Verification:**
+  - **Stage 1 commit (`experiment/octilinear-routing-prototype`):** `01f4d14`
+  - **Stage 2 commit (`experiment/octilinear-routing-prototype`):** `68deb68` (`fix(experiment): finalize T1.3c octilinear prototype` — includes Stage 2 refinements, `W3/B3/L2` default, `13` final screenshots `F01`–`F13` in [`docs/experiments/octilinear-screenshots-final/`](./octilinear-screenshots-final/manifest-final.json)).
+  - **Local `main` merge commit:** `34b50ef` (`merge(experiment): integrate T1.3c octilinear routing prototype`, preserving isolated entry point `prototype-routing.html` and `src/prototypes/octilinear/` with zero edits to protected production files).
+  - **Actual Automated Verification (executed after Stage 2 default update and after local `main` merge):** `npm run typecheck` PASS (`0` errors); `npm run lint` PASS (`0` errors/warnings); `npm test` PASS (`13/13` test files, `125/125` tests); `npm run build` PASS (`dist/index.html` + `dist/prototype-routing.html`).
+  - **Production Boundary:** `T1.3c` remains an isolated experimental prototype only; production routing (`src/core/routing/roadRouter.ts`, `src/renderer/roads.ts`) and canonical ADRs/specs remain unchanged pending any future formal Change Control proposal.

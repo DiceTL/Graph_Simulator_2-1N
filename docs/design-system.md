@@ -41,8 +41,8 @@
 | `--ui-text-primary` | Primary HUD labels & code chrome | `#2D2B28` | High-contrast warm charcoal |
 | `--ui-text-muted` | Secondary captions & hints | `#6B665E` | Used for step counters and contextual tips |
 | `--ui-accent-active` | Active tab/tool highlight | `#EFE2CC` / `#B67832` | Soft warm amber tint + accent stroke |
-| `--preview-valid` | Holographic preview valid tint & footprint highlight | `#14B8A6` (opacity `~0.48`) | Soft translucent teal indicating unobstructed placement/move |
-| `--preview-invalid` | Holographic preview invalid tint & footprint highlight | `#D9534F` (opacity `~0.48`) | Muted coral-red indicating collision, out-of-bounds, or road conflict |
+| `--preview-valid` | Separate placement-preview valid footprint & outline indicator | `#14B8A6` (opacity `~0.48`) | Soft translucent teal footprint/outline indicating unobstructed placement/move while keeping the building model in its normal materials |
+| `--preview-invalid` | Separate placement-preview invalid footprint & outline indicator | `#D9534F` (opacity `~0.48`) | Muted coral-red footprint/outline indicating collision, out-of-bounds, or road conflict while keeping the building model recognizable |
 | `--road-highlight-select` | Interactive per-edge selection/hover route ribbon | `#06B6D4` / `#F59E0B` | Crisp luminous center ribbon tracing one logical edge over shared pavement |
 
 ### 2.2 Canonical Algorithm-State Visual Language (Corrected from Reference)
