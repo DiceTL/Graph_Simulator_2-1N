@@ -1,8 +1,12 @@
 import * as THREE from 'three';
 import {
   getBuildingAccessSides,
+  getOverpassDeckCenterY,
+  OVERPASS_DECK_THICK,
+  PRODUCTION_BUILDING_SCALE,
   ROAD_GRID_CELL_SIZE,
   type GridCell,
+  type OctilinearRoute,
   type PlacementPreviewState,
   type RoutedRoad,
 } from '../core/routing/index.ts';
@@ -42,6 +46,46 @@ export function getExpandedVisualFootprintCells(position: Point2D): readonly Gri
     }
   }
   return cells;
+}
+
+function createOctilinearRoutePreviewRibbons(
+  routes: readonly OctilinearRoute[],
+  colorHex: number,
+): THREE.Group {
+  const group = new THREE.Group();
+  group.name = 'move_route_previews';
+  if (routes.length === 0) return group;
+
+  const mat = new THREE.MeshBasicMaterial({
+    color: colorHex,
+    transparent: true,
+    opacity: 0.56,
+    depthWrite: false,
+  });
+
+  for (const route of routes) {
+    for (const seg of route.segments) {
+      const dx = seg.p1.x - seg.p0.x;
+      const dz = seg.p1.y - seg.p0.y;
+      const len = Math.hypot(dx, dz);
+      if (len < 1e-4) continue;
+      const ux = dx / len;
+      const uz = dz / len;
+      const rx = -uz * route.laneOffset;
+      const rz = ux * route.laneOffset;
+      const y =
+        seg.elevation === 'overpass'
+          ? getOverpassDeckCenterY(seg.elevationLevel ?? 1) + OVERPASS_DECK_THICK / 2 + 0.02
+          : Y_ROUTE_PREVIEW;
+      const geom = new THREE.PlaneGeometry(len + 0.12, Math.max(0.24, route.asphaltWidth * 0.65));
+      const mesh = new THREE.Mesh(geom, mat);
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.rotation.z = -Math.atan2(dz, dx);
+      mesh.position.set((seg.p0.x + seg.p1.x) / 2 + rx, y, (seg.p0.y + seg.p1.y) / 2 + rz);
+      group.add(mesh);
+    }
+  }
+  return group;
 }
 
 function createRoutePreviewRibbons(routes: readonly RoutedRoad[], colorHex: number): THREE.Group {
@@ -91,11 +135,12 @@ export function buildPlacementPreviewGroup(
 
   const colorHex = preview.validation.valid ? PREVIEW_VALID_COLOR : PREVIEW_INVALID_COLOR;
 
-  // 1. Natural-material building model (normal colors, materials, and outlines preserved)
+  // 1. Natural-material building model (normal colors, materials, and outlines preserved, B3 2.6/3.0 scale)
   const built = assetRegistry.buildBuilding(preview.buildingStyleId);
   const model = built.group;
   model.name = 'preview_building_model';
   prepareNaturalPreviewModel(model);
+  model.scale.setScalar(PRODUCTION_BUILDING_SCALE);
   model.position.set(preview.snappedPosition.x, 0.02, preview.snappedPosition.y);
   model.rotation.y = THREE.MathUtils.degToRad(preview.orientation);
   root.add(model);
@@ -154,8 +199,12 @@ export function buildPlacementPreviewGroup(
   }
 
   // 5. Lightweight incident road preview ribbons in Move mode
-  if (preview.mode === 'move' && preview.previewRoutes.length > 0) {
-    root.add(createRoutePreviewRibbons(preview.previewRoutes, colorHex));
+  if (preview.mode === 'move') {
+    if (preview.previewOctilinearRoutes && preview.previewOctilinearRoutes.length > 0) {
+      root.add(createOctilinearRoutePreviewRibbons(preview.previewOctilinearRoutes, colorHex));
+    } else if (preview.previewRoutes.length > 0) {
+      root.add(createRoutePreviewRibbons(preview.previewRoutes, colorHex));
+    }
   }
 
   return root;

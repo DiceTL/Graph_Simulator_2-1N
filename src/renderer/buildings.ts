@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import type { Vertex } from '../core/graph/index.ts';
-import type { DiscreteOrientation } from '../core/routing/index.ts';
+import {
+  PRODUCTION_BUILDING_SCALE,
+  type DiscreteOrientation,
+} from '../core/routing/index.ts';
 import { AssetRegistry, defaultAssetRegistry } from './assets/AssetRegistry.ts';
 import { createVertexLabelSprite } from './assets/voxelPrimitives.ts';
 
@@ -21,19 +24,22 @@ export function createBuildingGroup(
   vertex: Vertex,
   registry: AssetRegistry = defaultAssetRegistry,
   orientation: DiscreteOrientation = vertex.orientation ?? 0,
+  scale = PRODUCTION_BUILDING_SCALE,
 ): THREE.Group {
   const root = new THREE.Group();
   root.name = `vertex_${vertex.id}`;
   root.position.set(vertex.position.x, 0, vertex.position.y);
 
   const built = registry.buildBuilding(vertex.buildingStyleId);
+  const scaledRoofTopY = built.roofTopY * scale;
   const buildingData = {
     selectableKind: 'building',
     vertexId: vertex.id,
-    roofTopY: built.roofTopY,
+    roofTopY: scaledRoofTopY,
   };
   root.userData = buildingData;
 
+  built.group.scale.setScalar(scale);
   built.group.rotation.y = THREE.MathUtils.degToRad(orientation);
   built.group.traverse((obj) => {
     obj.userData = { ...obj.userData, ...buildingData };
@@ -41,7 +47,7 @@ export function createBuildingGroup(
   root.add(built.group);
 
   const labelSprite = createVertexLabelSprite(vertex.label);
-  labelSprite.position.set(0, built.roofTopY + VERTEX_LABEL_CLEARANCE_Y, 0);
+  labelSprite.position.set(0, scaledRoofTopY + VERTEX_LABEL_CLEARANCE_Y, 0);
   labelSprite.userData = { ...labelSprite.userData, ...buildingData };
   root.add(labelSprite);
 
@@ -55,8 +61,9 @@ export function createBuildingGroup(
 export function createBuildingHighlightRing(
   vertex: Vertex,
   colorHex: number,
-  buildingHeight = DEFAULT_BUILDING_HEIGHT,
+  buildingHeight = DEFAULT_BUILDING_HEIGHT * PRODUCTION_BUILDING_SCALE,
   opacity = 0.9,
+  scale = PRODUCTION_BUILDING_SCALE,
 ): THREE.Group {
   const midHeightY = buildingHeight * BUILDING_HIGHLIGHT_HEIGHT_RATIO;
   const group = new THREE.Group();
@@ -69,7 +76,7 @@ export function createBuildingHighlightRing(
     midHeightY,
   };
 
-  const half = 1.62;
+  const half = 1.62 * scale;
   const thick = 0.08;
   const h = 0.06;
   const mat = new THREE.MeshBasicMaterial({

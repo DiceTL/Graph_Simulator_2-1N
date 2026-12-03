@@ -42,8 +42,8 @@ describe('T1.4b editor store, holographic preview, Undo/Redo & shortcut suppress
     expect(useGraphStore.getState().activeTool).toBe('place');
     expect(useGraphStore.getState().placementPreview?.mode).toBe('place');
 
-    // Move preview to a valid open spot -> confirm adds vertex with orientation 45°, pushes Undo, and exits Place mode (one-shot)
-    useGraphStore.getState().updatePlacementPreviewPosition({ x: -5, y: 0 });
+    // Move preview to a valid open spot -> confirm adds vertex with orientation 45, pushes Undo, and exits Place mode (one-shot)
+    useGraphStore.getState().updatePlacementPreviewPosition({ x: 5, y: 0 });
     expect(useGraphStore.getState().placementPreview?.validation.valid).toBe(true);
     expect(useGraphStore.getState().confirmPlacementPreview()).toBe(true);
     const afterPlace = useGraphStore.getState();

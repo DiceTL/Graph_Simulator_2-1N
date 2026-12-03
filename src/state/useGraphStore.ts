@@ -18,14 +18,16 @@ import {
   type Point2D,
 } from '../core/graph/index.ts';
 import {
-  BUILDING_HALF_FOOTPRINT,
-  collectOccupiedRoadCells,
-  computeMovePreviewRoutes,
-  findNextAvailablePlacementSlotForGraph,
+  computeMovePreviewOctilinearRoutes,
+  computeOctilinearNetwork,
+  findNextAvailablePlacementSlot,
   snapPointToGrid,
   stepDiscreteOrientation,
   validateBuildingPlacement,
+  type OctilinearNetworkResult,
+  type OctilinearRoute,
   type PlacementPreviewState,
+  type RoutedRoad,
 } from '../core/routing/index.ts';
 import {
   DEFAULT_CAMERA_STATE,
@@ -93,7 +95,292 @@ export function createStarterGraph(): GraphData {
   return graph;
 }
 
+let moveCheckCache: {
+  readonly graph: GraphData;
+  readonly ignoreVertexId: string;
+  readonly network: OctilinearNetworkResult;
+} | null = null;
+
+function getMoveCheckNetwork(graph: GraphData, ignoreVertexId: string): OctilinearNetworkResult {
+  if (
+    moveCheckCache &&
+    moveCheckCache.graph === graph &&
+    moveCheckCache.ignoreVertexId === ignoreVertexId
+  ) {
+    return moveCheckCache.network;
+  }
+  const checkGraph: GraphData = {
+    ...graph,
+    vertices: graph.vertices.filter((v) => v.id !== ignoreVertexId),
+    edges: graph.edges.filter(
+      (e) => e.sourceId !== ignoreVertexId && e.targetId !== ignoreVertexId,
+    ),
+  };
+  const network = computeOctilinearNetwork(checkGraph);
+  moveCheckCache = { graph, ignoreVertexId, network };
+  return network;
+}
+
+function mapOctilinearToPreviewRoutes(routes: readonly OctilinearRoute[]): readonly RoutedRoad[] {
+  return routes.map((route) => ({
+    edgeId: route.edgeId,
+    sourceId: route.sourceId,
+    targetId: route.targetId,
+    weight: route.weight,
+    directed: route.directed,
+    points: route.waypoints,
+    gridCells: [],
+    crossings: [],
+    laneOffset: route.laneOffset,
+    isFallback: route.status === 'unresolved_capacity',
+  }));
+}
+
+function findNextOpenSlot(graph: GraphData): Point2D | null {
+  const precomputed = computeOctilinearNetwork(graph);
+  const cand = findNextAvailablePlacementSlot(graph.vertices);
+  if (cand && validateBuildingPlacement(graph, cand, 0, { precomputedNetwork: precomputed }).valid) {
+    return cand;
+  }
+  for (let r = 0; r <= 12; r += 2) {
+    for (let x = -14; x <= 14; x += 2) {
+      for (const y of r === 0 ? [0] : [-r, r]) {
+        const pt = { x, y };
+        if (validateBuildingPlacement(graph, pt, 0, { precomputedNetwork: precomputed }).valid) {
+          return pt;
+        }
+      }
+    }
+  }
+  return cand;
+}
+
+function buildGraphFromSpec(
+  nodes: readonly { readonly pos: Point2D; readonly style?: (typeof STARTER_BUILDING_STYLE_IDS)[number]; readonly orientation?: BuildingOrientation }[],
+  edges: readonly { readonly from: number; readonly to: number; readonly weight: number }[],
+  directed = false,
+): GraphData {
+  let g = createEmptyGraph({ directed, weighted: true, neighborOrder: 'creation' });
+  const ids: string[] = [];
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i]!;
+    const res = addVertex(g, {
+      position: n.pos,
+      buildingStyleId: n.style ?? STARTER_BUILDING_STYLE_IDS[i % STARTER_BUILDING_STYLE_IDS.length],
+      orientation: n.orientation ?? 0,
+    });
+    if (res.ok) {
+      g = res.graph;
+      ids.push(res.value.id);
+    }
+  }
+  for (const e of edges) {
+    const src = ids[e.from];
+    const tgt = ids[e.to];
+    if (!src || !tgt) continue;
+    const res = addEdge(g, { sourceId: src, targetId: tgt, weight: e.weight });
+    if (res.ok) g = res.graph;
+  }
+  return g;
+}
+
 function buildFixtureGraph(fixture: string | null): GraphData {
+  if (fixture === 'cross2') {
+    return buildGraphFromSpec(
+      [
+        { pos: { x: -10, y: 0 }, style: 'cottage_terracotta' },
+        { pos: { x: 10, y: 0 }, style: 'timber_house' },
+        { pos: { x: 0, y: -8 }, style: 'stepped_townhouse' },
+        { pos: { x: 0, y: 8 }, style: 'bakery_shop' },
+      ],
+      [
+        { from: 0, to: 1, weight: 4 },
+        { from: 2, to: 3, weight: 7 },
+      ],
+    );
+  }
+
+  if (fixture === 'cross3') {
+    return buildGraphFromSpec(
+      [
+        { pos: { x: -10, y: 0 }, style: 'cottage_terracotta' },
+        { pos: { x: 10, y: 0 }, style: 'timber_house' },
+        { pos: { x: 0, y: -8 }, style: 'stepped_townhouse' },
+        { pos: { x: 0, y: 8 }, style: 'bakery_shop' },
+        { pos: { x: -8, y: -8 }, style: 'brick_apartment' },
+        { pos: { x: 8, y: 8 }, style: 'clock_hall' },
+      ],
+      [
+        { from: 0, to: 1, weight: 4 },
+        { from: 2, to: 3, weight: 7 },
+        { from: 4, to: 5, weight: 5 },
+      ],
+    );
+  }
+
+  if (fixture === 'cross4') {
+    return buildGraphFromSpec(
+      [
+        { pos: { x: -11, y: 0 }, style: 'cottage_terracotta' },
+        { pos: { x: 11, y: 0 }, style: 'timber_house' },
+        { pos: { x: 0, y: -9 }, style: 'stepped_townhouse' },
+        { pos: { x: 0, y: 9 }, style: 'bakery_shop' },
+        { pos: { x: -9, y: -9 }, style: 'brick_apartment' },
+        { pos: { x: 9, y: 9 }, style: 'clock_hall' },
+        { pos: { x: 9, y: -9 }, style: 'cottage_terracotta' },
+        { pos: { x: -9, y: 9 }, style: 'timber_house' },
+      ],
+      [
+        { from: 0, to: 1, weight: 4 },
+        { from: 2, to: 3, weight: 7 },
+        { from: 4, to: 5, weight: 5 },
+        { from: 6, to: 7, weight: 3 },
+      ],
+    );
+  }
+
+  if (fixture === 'cross5') {
+    return buildGraphFromSpec(
+      [
+        { pos: { x: -13, y: 0 }, style: 'cottage_terracotta' },
+        { pos: { x: 13, y: 0 }, style: 'timber_house' },
+        { pos: { x: 0, y: -9 }, style: 'stepped_townhouse' },
+        { pos: { x: 0, y: 9 }, style: 'bakery_shop' },
+        { pos: { x: -8, y: -8 }, style: 'brick_apartment' },
+        { pos: { x: 8, y: 8 }, style: 'clock_hall' },
+        { pos: { x: 8, y: -8 }, style: 'cottage_terracotta' },
+        { pos: { x: -8, y: 8 }, style: 'timber_house' },
+        { pos: { x: -14, y: -5 }, style: 'bakery_shop' },
+        { pos: { x: 14, y: 5 }, style: 'brick_apartment' },
+      ],
+      [
+        { from: 0, to: 1, weight: 4 },
+        { from: 2, to: 3, weight: 7 },
+        { from: 4, to: 5, weight: 5 },
+        { from: 6, to: 7, weight: 3 },
+        { from: 8, to: 9, weight: 9 },
+      ],
+    );
+  }
+
+  if (fixture === 'near_miss') {
+    return buildGraphFromSpec(
+      [
+        { pos: { x: -12, y: -3 }, style: 'cottage_terracotta' },
+        { pos: { x: 12, y: -3 }, style: 'timber_house' },
+        { pos: { x: -12, y: 3 }, style: 'stepped_townhouse' },
+        { pos: { x: 12, y: 3 }, style: 'bakery_shop' },
+        { pos: { x: 0, y: -4 }, style: 'brick_apartment' },
+        { pos: { x: 0, y: 4 }, style: 'clock_hall' },
+      ],
+      [
+        { from: 0, to: 1, weight: 4 },
+        { from: 2, to: 3, weight: 6 },
+      ],
+    );
+  }
+
+  if (fixture === 'nearby_two') {
+    return buildGraphFromSpec(
+      [
+        { pos: { x: -13, y: 0 }, style: 'cottage_terracotta' },
+        { pos: { x: 13, y: 0 }, style: 'timber_house' },
+        { pos: { x: -3, y: -8 }, style: 'stepped_townhouse' },
+        { pos: { x: -3, y: 8 }, style: 'bakery_shop' },
+        { pos: { x: 3, y: -8 }, style: 'brick_apartment' },
+        { pos: { x: 3, y: 8 }, style: 'clock_hall' },
+      ],
+      [
+        { from: 0, to: 1, weight: 4 },
+        { from: 2, to: 3, weight: 5 },
+        { from: 4, to: 5, weight: 8 },
+      ],
+    );
+  }
+
+  if (fixture === 'planar_k4') {
+    return buildGraphFromSpec(
+      [
+        { pos: { x: 0, y: -8 }, style: 'cottage_terracotta' },
+        { pos: { x: -10, y: 7 }, style: 'timber_house' },
+        { pos: { x: 10, y: 7 }, style: 'stepped_townhouse' },
+        { pos: { x: 0, y: 1 }, style: 'bakery_shop' },
+      ],
+      [
+        { from: 0, to: 1, weight: 3 },
+        { from: 1, to: 2, weight: 5 },
+        { from: 2, to: 0, weight: 4 },
+        { from: 3, to: 0, weight: 2 },
+        { from: 3, to: 1, weight: 6 },
+        { from: 3, to: 2, weight: 7 },
+      ],
+    );
+  }
+
+  if (fixture === 'k4' || fixture === 'k4_square') {
+    return buildGraphFromSpec(
+      [
+        { pos: { x: -7, y: -7 }, style: 'cottage_terracotta' },
+        { pos: { x: 7, y: -7 }, style: 'timber_house' },
+        { pos: { x: 7, y: 7 }, style: 'stepped_townhouse' },
+        { pos: { x: -7, y: 7 }, style: 'bakery_shop' },
+      ],
+      [
+        { from: 0, to: 1, weight: 3 },
+        { from: 1, to: 2, weight: 4 },
+        { from: 2, to: 3, weight: 5 },
+        { from: 3, to: 0, weight: 6 },
+        { from: 0, to: 2, weight: 8 },
+        { from: 1, to: 3, weight: 2 },
+      ],
+    );
+  }
+
+  if (fixture === 'k33') {
+    return buildGraphFromSpec(
+      [
+        { pos: { x: -10, y: -7 }, style: 'cottage_terracotta' },
+        { pos: { x: 0, y: -7 }, style: 'timber_house' },
+        { pos: { x: 10, y: -7 }, style: 'stepped_townhouse' },
+        { pos: { x: -10, y: 7 }, style: 'bakery_shop' },
+        { pos: { x: 0, y: 7 }, style: 'brick_apartment' },
+        { pos: { x: 10, y: 7 }, style: 'clock_hall' },
+      ],
+      [
+        { from: 0, to: 3, weight: 2 },
+        { from: 0, to: 4, weight: 4 },
+        { from: 0, to: 5, weight: 6 },
+        { from: 1, to: 3, weight: 3 },
+        { from: 1, to: 4, weight: 5 },
+        { from: 1, to: 5, weight: 7 },
+        { from: 2, to: 3, weight: 8 },
+        { from: 2, to: 4, weight: 1 },
+        { from: 2, to: 5, weight: 9 },
+      ],
+    );
+  }
+
+  if (fixture === 'k5') {
+    const edges: { from: number; to: number; weight: number }[] = [];
+    let w = 2;
+    for (let i = 0; i < 5; i++) {
+      for (let j = i + 1; j < 5; j++) {
+        edges.push({ from: i, to: j, weight: w });
+        w = (w % 9) + 1;
+      }
+    }
+    return buildGraphFromSpec(
+      [
+        { pos: { x: 0, y: -8 }, style: 'cottage_terracotta' },
+        { pos: { x: 10, y: -2 }, style: 'timber_house' },
+        { pos: { x: 6, y: 8 }, style: 'stepped_townhouse' },
+        { pos: { x: -6, y: 8 }, style: 'bakery_shop' },
+        { pos: { x: -10, y: -2 }, style: 'brick_apartment' },
+      ],
+      edges,
+    );
+  }
+
   if (fixture === 'k6') {
     let g = createEmptyGraph({ directed: false, weighted: true, neighborOrder: 'creation' });
     const nodes: readonly { pos: Point2D; style: (typeof STARTER_BUILDING_STYLE_IDS)[number] }[] = [
@@ -121,6 +408,155 @@ function buildFixtureGraph(fixture: string | null): GraphData {
       }
     }
     return g;
+  }
+
+  if (fixture === 'star_k1_9') {
+    const leaves: Point2D[] = [
+      { x: -12, y: -8 },
+      { x: -4, y: -8 },
+      { x: 4, y: -8 },
+      { x: 12, y: -8 },
+      { x: 12, y: 0 },
+      { x: 12, y: 8 },
+      { x: 0, y: 8 },
+      { x: -12, y: 8 },
+      { x: -12, y: 0 },
+    ];
+    return buildGraphFromSpec(
+      [{ pos: { x: 0, y: 0 }, style: 'clock_hall' }, ...leaves.map((pos) => ({ pos }))],
+      leaves.map((_, i) => ({ from: 0, to: i + 1, weight: i + 1 })),
+    );
+  }
+
+  if (fixture === 'star_k1_12') {
+    const leaves: Point2D[] = [
+      { x: -13, y: -9 },
+      { x: -7, y: -9 },
+      { x: 0, y: -9 },
+      { x: 7, y: -9 },
+      { x: 13, y: -9 },
+      { x: 13, y: 0 },
+      { x: 13, y: 9 },
+      { x: 7, y: 9 },
+      { x: 0, y: 9 },
+      { x: -7, y: 9 },
+      { x: -13, y: 9 },
+      { x: -13, y: 0 },
+    ];
+    return buildGraphFromSpec(
+      [{ pos: { x: 0, y: 0 }, style: 'clock_hall' }, ...leaves.map((pos) => ({ pos }))],
+      leaves.map((_, i) => ({ from: 0, to: i + 1, weight: (i % 9) + 1 })),
+    );
+  }
+
+  if (fixture === 'directed_reciprocal_crossing') {
+    return buildGraphFromSpec(
+      [
+        { pos: { x: -10, y: 0 }, style: 'cottage_terracotta' },
+        { pos: { x: 10, y: 0 }, style: 'timber_house' },
+        { pos: { x: 0, y: -8 }, style: 'stepped_townhouse' },
+        { pos: { x: 0, y: 8 }, style: 'bakery_shop' },
+      ],
+      [
+        { from: 0, to: 1, weight: 4 },
+        { from: 1, to: 0, weight: 7 },
+        { from: 2, to: 3, weight: 5 },
+      ],
+      true,
+    );
+  }
+
+  if (fixture === 'narrow_corridor_stress') {
+    return buildGraphFromSpec(
+      [
+        { pos: { x: -13, y: -8 }, style: 'cottage_terracotta' },
+        { pos: { x: -13, y: -2 }, style: 'timber_house' },
+        { pos: { x: -13, y: 3 }, style: 'stepped_townhouse' },
+        { pos: { x: -13, y: 8 }, style: 'bakery_shop' },
+        { pos: { x: 13, y: -8 }, style: 'brick_apartment' },
+        { pos: { x: 13, y: -2 }, style: 'clock_hall' },
+        { pos: { x: 13, y: 3 }, style: 'cottage_terracotta' },
+        { pos: { x: 13, y: 8 }, style: 'timber_house' },
+        { pos: { x: 0, y: -4 }, style: 'brick_apartment' },
+        { pos: { x: 0, y: 4 }, style: 'brick_apartment' },
+        { pos: { x: 0, y: -9.5 }, style: 'stepped_townhouse' },
+        { pos: { x: 0, y: 9.5 }, style: 'stepped_townhouse' },
+      ],
+      [
+        { from: 0, to: 4, weight: 3 },
+        { from: 1, to: 5, weight: 5 },
+        { from: 2, to: 6, weight: 7 },
+        { from: 3, to: 7, weight: 4 },
+        { from: 1, to: 6, weight: 8 },
+      ],
+    );
+  }
+
+  if (fixture === 'congested_fallback') {
+    return buildGraphFromSpec(
+      [
+        { pos: { x: -12, y: 0 }, style: 'cottage_terracotta' },
+        { pos: { x: 12, y: 0 }, style: 'timber_house' },
+        { pos: { x: -4, y: -9 }, style: 'stepped_townhouse' },
+        { pos: { x: -4, y: 9 }, style: 'bakery_shop' },
+        { pos: { x: 1, y: -9 }, style: 'brick_apartment' },
+        { pos: { x: 1, y: 9 }, style: 'clock_hall' },
+        { pos: { x: 9, y: -9 }, style: 'cottage_terracotta' },
+        { pos: { x: -9, y: 9 }, style: 'timber_house' },
+        { pos: { x: -9, y: -9 }, style: 'stepped_townhouse' },
+        { pos: { x: 9, y: 9 }, style: 'bakery_shop' },
+        { pos: { x: -14, y: -5 }, style: 'brick_apartment' },
+        { pos: { x: 14, y: 5 }, style: 'clock_hall' },
+      ],
+      [
+        { from: 0, to: 1, weight: 3 },
+        { from: 2, to: 3, weight: 6 },
+        { from: 4, to: 5, weight: 5 },
+        { from: 6, to: 7, weight: 8 },
+        { from: 8, to: 9, weight: 4 },
+        { from: 10, to: 11, weight: 9 },
+      ],
+    );
+  }
+
+  if (fixture === 'town12') {
+    return buildGraphFromSpec(
+      [
+        { pos: { x: -12, y: -7 } },
+        { pos: { x: -4, y: -7 } },
+        { pos: { x: 4, y: -7 } },
+        { pos: { x: 12, y: -7 } },
+        { pos: { x: -12, y: 0 } },
+        { pos: { x: -4, y: 0 } },
+        { pos: { x: 4, y: 0 } },
+        { pos: { x: 12, y: 0 } },
+        { pos: { x: -12, y: 7 } },
+        { pos: { x: -4, y: 7 } },
+        { pos: { x: 4, y: 7 } },
+        { pos: { x: 12, y: 7 } },
+      ],
+      [
+        { from: 0, to: 1, weight: 3 },
+        { from: 1, to: 2, weight: 5 },
+        { from: 2, to: 3, weight: 2 },
+        { from: 0, to: 4, weight: 4 },
+        { from: 1, to: 5, weight: 6 },
+        { from: 2, to: 6, weight: 3 },
+        { from: 3, to: 7, weight: 7 },
+        { from: 4, to: 5, weight: 5 },
+        { from: 5, to: 6, weight: 4 },
+        { from: 6, to: 7, weight: 6 },
+        { from: 4, to: 8, weight: 2 },
+        { from: 5, to: 9, weight: 8 },
+        { from: 6, to: 10, weight: 3 },
+        { from: 7, to: 11, weight: 5 },
+        { from: 8, to: 9, weight: 4 },
+        { from: 9, to: 10, weight: 7 },
+        { from: 10, to: 11, weight: 2 },
+        { from: 1, to: 6, weight: 9 },
+        { from: 2, to: 5, weight: 6 },
+      ],
+    );
   }
 
   if (fixture === 'star9') {
@@ -459,6 +895,7 @@ function createPlacePreview(
     orientation,
     validation,
     previewRoutes: [],
+    previewOctilinearRoutes: [],
   };
 }
 
@@ -496,7 +933,7 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
   setActiveTool: (tool) =>
     set((state) => {
       if (tool === 'place') {
-        const defaultPos = findNextAvailablePlacementSlotForGraph(state.graph) ?? { x: 0, y: 0 };
+        const defaultPos = findNextOpenSlot(state.graph) ?? { x: 0, y: 0 };
         const prevOrientation =
           state.placementPreview?.mode === 'place' ? state.placementPreview.orientation : 0;
         return {
@@ -566,18 +1003,23 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
         return state;
       }
 
+      const precomputedNetwork =
+        preview.mode === 'move' && preview.movingVertexId
+          ? getMoveCheckNetwork(state.graph, preview.movingVertexId)
+          : computeOctilinearNetwork(state.graph);
       const validation = validateBuildingPlacement(state.graph, snapped, preview.orientation, {
         ignoreVertexId: preview.movingVertexId,
+        precomputedNetwork,
       });
-      const previewRoutes =
+      const previewOctilinearRoutes =
         preview.mode === 'move' && preview.movingVertexId
-          ? computeMovePreviewRoutes(
+          ? computeMovePreviewOctilinearRoutes(
               state.graph,
               preview.movingVertexId,
               snapped,
-              preview.orientation,
             )
           : [];
+      const previewRoutes = mapOctilinearToPreviewRoutes(previewOctilinearRoutes);
 
       return {
         placementPreview: {
@@ -585,6 +1027,7 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
           snappedPosition: snapped,
           validation,
           previewRoutes,
+          previewOctilinearRoutes,
         },
       };
     }),
@@ -594,15 +1037,17 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
       const vertex = state.graph.vertices.find((v) => v.id === vertexId);
       if (!vertex) return state;
       const snapped = snapPointToGrid(vertex.position);
+      const precomputedNetwork = getMoveCheckNetwork(state.graph, vertex.id);
       const validation = validateBuildingPlacement(state.graph, snapped, vertex.orientation, {
         ignoreVertexId: vertex.id,
+        precomputedNetwork,
       });
-      const previewRoutes = computeMovePreviewRoutes(
+      const previewOctilinearRoutes = computeMovePreviewOctilinearRoutes(
         state.graph,
         vertex.id,
         snapped,
-        vertex.orientation,
       );
+      const previewRoutes = mapOctilinearToPreviewRoutes(previewOctilinearRoutes);
       return {
         activeTool: 'select',
         selectedVertexId: vertex.id,
@@ -618,6 +1063,7 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
           orientation: vertex.orientation,
           validation,
           previewRoutes,
+          previewOctilinearRoutes,
         },
       };
     }),
@@ -627,27 +1073,22 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
     if (state.placementPreview && state.placementPreview.mode !== 'none') {
       const preview = state.placementPreview;
       const nextOrientation = stepDiscreteOrientation(preview.orientation, deltaSteps);
+      const precomputedNetwork =
+        preview.mode === 'move' && preview.movingVertexId
+          ? getMoveCheckNetwork(state.graph, preview.movingVertexId)
+          : computeOctilinearNetwork(state.graph);
       const validation = validateBuildingPlacement(
         state.graph,
         preview.snappedPosition,
         nextOrientation,
-        { ignoreVertexId: preview.movingVertexId },
+        { ignoreVertexId: preview.movingVertexId, precomputedNetwork },
       );
-      const previewRoutes =
-        preview.mode === 'move' && preview.movingVertexId
-          ? computeMovePreviewRoutes(
-              state.graph,
-              preview.movingVertexId,
-              preview.snappedPosition,
-              nextOrientation,
-            )
-          : [];
+      // B3 road attachments are rotation-invariant: zero re-routing on Q/E rotation
       set({
         placementPreview: {
           ...preview,
           orientation: nextOrientation,
           validation,
-          previewRoutes,
         },
       });
       return;
@@ -708,24 +1149,36 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
         set({ placementPreview: null, lastError: null });
         return true;
       }
-      const res = moveAndRotateVertex(
-        state.graph,
-        preview.movingVertexId,
-        preview.snappedPosition,
-        preview.orientation,
-      );
-      if (!res.ok) {
-        set({ lastError: res.message });
+      try {
+        const res = moveAndRotateVertex(
+          state.graph,
+          preview.movingVertexId,
+          preview.snappedPosition,
+          preview.orientation,
+        );
+        if (!res.ok) {
+          set({ lastError: res.message });
+          return false;
+        }
+        const finalNet = computeOctilinearNetwork(res.graph);
+        const diag =
+          finalNet.clearanceReport.unresolvedRouteCount > 0
+            ? `${finalNet.clearanceReport.unresolvedRouteCount} route(s) reached unresolved physical capacity; logical edges preserved.`
+            : null;
+        set({
+          graph: res.graph,
+          undoStack: pushUndo(state.undoStack, state.graph, state.lastAssignedStyleId),
+          redoStack: [],
+          placementPreview: null,
+          lastError: diag,
+        });
+        return true;
+      } catch (err) {
+        set({
+          lastError: err instanceof Error ? err.message : 'Failed to compute routes for moved building.',
+        });
         return false;
       }
-      set({
-        graph: res.graph,
-        undoStack: pushUndo(state.undoStack, state.graph, state.lastAssignedStyleId),
-        redoStack: [],
-        placementPreview: null,
-        lastError: null,
-      });
-      return true;
     }
 
     return false;
@@ -769,17 +1222,10 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
         buildingStyleId ??
         pickNextBuildingStyleId(state.lastAssignedStyleId, STARTER_BUILDING_STYLE_IDS);
 
-      const occupiedRoadCells = collectOccupiedRoadCells(state.graph);
-      const roadClearance = BUILDING_HALF_FOOTPRINT + 0.75;
-      const overlapsRoad = occupiedRoadCells.some(
-        (cell) =>
-          Math.abs(cell.gx - position.x) < roadClearance &&
-          Math.abs(cell.gz - position.y) < roadClearance,
-      );
-      const resolvedPosition =
-        overlapsRoad
-          ? (findNextAvailablePlacementSlotForGraph(state.graph) ?? position)
-          : position;
+      const check = validateBuildingPlacement(state.graph, position, orientation);
+      const resolvedPosition = check.valid
+        ? position
+        : (findNextOpenSlot(state.graph) ?? position);
 
       const res = addVertex(state.graph, {
         position: resolvedPosition,
@@ -868,13 +1314,7 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
     const target = state.graph.vertices.find((v) => v.id === vertexId);
     if (!target) return false;
     const nextOrientation = stepDiscreteOrientation(target.orientation, deltaSteps);
-    const check = validateBuildingPlacement(state.graph, target.position, nextOrientation, {
-      ignoreVertexId: vertexId,
-    });
-    if (!check.valid) {
-      set({ lastError: `Cannot rotate: ${check.message}` });
-      return false;
-    }
+    // B3 rotation is aesthetic-only and cannot invalidate a valid lot placement
     const res = rotateVertex(state.graph, vertexId, nextOrientation);
     if (!res.ok) {
       set({ lastError: res.message });
